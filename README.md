@@ -12,6 +12,8 @@ model, and indexes both text and audio into a semantic (vector) store. Search
 for a phrase — even one that never literally appears on screen — and it returns
 the exact clip, timestamped and highlighted.
 
+View Find it in action [here](./GALLERY.md).
+
 ## What's inside
 
 | Service | Directory | Image / model | Port | Role |
