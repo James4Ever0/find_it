@@ -1,0 +1,164 @@
+# =============================================================================
+# find_it — full media + AI search stack
+#
+# Launch:            docker compose up -d --build
+# GPU for Ollama:    docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+# Shut down:         docker compose down
+# Destroy + wipe DB: docker compose down -v
+#
+# Startup order:
+#   ollama  ──healthy──▶  ollama-init (pulls minicpm-v-4.6 + qwen3-embedding:0.6b)
+#   asr_whisper      ──healthy──▶  find_it
+#   semantic_highlight ──healthy──▶  find_it
+#   ollama-init      ──completed──▶  find_it
+#
+# Build-config knobs (set in the shell, or via `docker compose --env-file`):
+#   PIP_INDEX_URL  - global pip mirror for every Python image build,
+#                    e.g. https://mirrors.aliyun.com/pypi/simple
+#   HF_ENDPOINT    - Hugging Face endpoint for build-time model downloads,
+#                    e.g. https://hf-mirror.com
+#   OLLAMA_PORT / ASR_WHISPER_PORT / HIGHLIGHT_PORT / FINDIT_PORT - host ports
+# =============================================================================
+name: find_it
+
+services:
+  # --------------------------------------------------------------------------
+  # VLM + text embedding (Ollama) — minicpm-v-4.6 + qwen3-embedding:0.6b
+  # CPU-only here; attach a GPU with the docker-compose.gpu.yml override.
+  # --------------------------------------------------------------------------
+  ollama:
+    build:
+      context: ./vlm_and_semantic_embedding
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
+    image: findit/ollama:latest
+    container_name: findit-ollama
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:11434/api/tags"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # One-shot pull of the two Ollama models. Runs after ollama is healthy and
+  # exits 0 when both are present (the declarative equivalent of
+  # `docker exec findit-ollama ollama pull ...`). Shared /root/.ollama volume
+  # makes the models visible to the ollama server immediately.
+  ollama-init:
+    image: findit/ollama:latest
+    container_name: findit-ollama-init
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
+    volumes:
+      - ollama_models:/root/.ollama
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        echo "[ollama-init] pulling minicpm-v-4.6 ..."
+        ollama pull minicpm-v-4.6
+        echo "[ollama-init] pulling qwen3-embedding:0.6b ..."
+        ollama pull qwen3-embedding:0.6b
+        echo "[ollama-init] done"
+
+  # --------------------------------------------------------------------------
+  # ASR — whisper.cpp server (ggml-tiny)
+  # --------------------------------------------------------------------------
+  asr_whisper:
+    build:
+      context: ./asr_whisper
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
+    image: findit/asr-whisper:latest
+    container_name: findit-asr-whisper
+    ports:
+      - "${ASR_WHISPER_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # --------------------------------------------------------------------------
+  # WordLlama semantic highlight — offline /highlight (optional for find_it)
+  # --------------------------------------------------------------------------
+  semantic_highlight:
+    build:
+      context: ./semantic_highlight
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
+    image: findit/semantic-highlight:latest
+    container_name: findit-semantic-highlight
+    ports:
+      - "${HIGHLIGHT_PORT:-7283}:7283"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:7283/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # --------------------------------------------------------------------------
+  # Main find_it FastAPI app
+  # --------------------------------------------------------------------------
+  find_it:
+    build:
+      context: ./find_it
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    image: findit/find-it:latest
+    container_name: findit-main
+    depends_on:
+      asr_whisper:
+        condition: service_healthy
+      semantic_highlight:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+      ollama-init:
+        condition: service_completed_successfully
+    ports:
+      - "${FINDIT_PORT:-8090}:8090"
+    env_file:
+      - ./find_it/.env
+    environment:
+      # In-container service URLs. os.environ wins over the .env file, so
+      # these override the localhost defaults carried by .env.example.
+      VLM_API_URL: http://ollama:11434/v1/chat/completions
+      VLM_MODEL_NAME: minicpm-v-4.6
+      OLLAMA_API_URL: http://ollama:11434
+      OLLAMA_EMBED_MODEL: qwen3-embedding:0.6b
+      ASR_API_URL: http://asr_whisper:8080/inference
+      WORDLLAMA_HIGHLIGHT_URL: http://semantic_highlight:7283
+      # ChromaDB persists to /data/chroma (named volume), overridden from the
+      # default ./chroma_data which sits on the code volume.
+      CHROMA_PERSIST_DIR: /data/chroma
+    volumes:
+      # The app reads ./find_it/.env for its config. Binding the real host
+      # file (not a copy baked into the image) lets you edit env on the host
+      # and restart the container to pick up new settings — no rebuild needed:
+      #   docker compose restart find_it
+      - ./find_it/.env:/app/.env:ro
+      # Persistent state (survives `docker compose down`; wiped with `-v`).
+      - findit_uploads:/app/uploads
+      - findit_chroma:/data/chroma
+      - findit_db:/var/lib/findit
+
+volumes:
+  ollama_models:
+  findit_uploads:
+  findit_chroma:
+  findit_db:

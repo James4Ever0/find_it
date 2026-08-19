@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Upload — Find it</title>
+<link rel="stylesheet" href="/style.css?v=7" />
+</head>
+<body>
+<header><h1>🎬 Find it</h1></header>
+<nav>
+  <ul>
+    <li><a href="/upload.html" class="active">Upload</a></li>
+    <li><a href="/">Library</a></li>
+    <li><a href="/view.html">View</a></li>
+    <li><a href="/search.html">Search</a></li>
+    <li><a href="/chat.html">Chat</a></li>
+  </ul>
+</nav>
+
+<main class="upload-main">
+  <section class="card upload-card">
+    <h2 class="upload-title">Upload</h2>
+    <input type="file" id="file" accept="video/*,.ts,.mts,.m2ts" hidden />
+
+    <div class="upload-inner">
+      <div class="preview-wrap" id="previewWrap">
+        <img id="preview" alt="" hidden />
+        <span id="previewHint" class="preview-hint">Select or drop a video file</span>
+        <button id="resetX" class="preview-reset" type="button" title="Reset" aria-label="Reset" hidden>×</button>
+      </div>
+
+      <label for="seek" id="seekLabelWrap">
+        Preview frame<span id="seekTime" hidden> @ <b id="seekLabel">0.5s</b></span>
+      </label>
+      <input type="range" id="seek" min="0" max="1" step="0.1" value="0.5" disabled />
+
+      <div class="row transform-row" style="margin-top:10px">
+        <button class="ghost" id="rotL" type="button" disabled title="Rotate -90°">⟲</button>
+        <button class="ghost" id="rotR" type="button" disabled title="Rotate +90°">⟳</button>
+        <button class="ghost" id="mirror" type="button" disabled title="Mirror">⇋</button>
+      </div>
+
+      <div class="props" id="detected"></div>
+
+      <div class="form-row">
+        <label for="name">Name <span class="muted">(optional)</span></label>
+        <input type="text" id="name" placeholder="e.g. kitchen counter" />
+      </div>
+
+      <div class="form-row">
+        <label for="location">Location <span class="muted">(required)</span></label>
+        <input list="locations" id="location" placeholder="pick or type a new place" required />
+        <datalist id="locations"></datalist>
+      </div>
+
+      <div class="form-row">
+        <label for="record_time">Record time</label>
+        <input type="datetime-local" id="record_time" step="1" />
+        <button class="ghost" id="nowBtn" type="button">Now</button>
+      </div>
+
+      <div class="upload-actions">
+        <button id="uploadBtn" disabled>Upload</button>
+      </div>
+      <div class="msg" id="upMsg"></div>
+    </div>
+  </section>
+</main>
+
+<script src="/upload.js?v=3"></script>
+</body>
+</html>

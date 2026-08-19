@@ -1,0 +1,1387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Agentic Chat — Find it</title>
+<link rel="stylesheet" href="/style.css?v=6" />
+</head>
+<body class="chat-body">
+<header><h1>🎬 Find it</h1></header>
+<nav>
+  <ul>
+    <li><a href="/upload.html">Upload</a></li>
+    <li><a href="/">Library</a></li>
+    <li><a href="/view.html">View</a></li>
+    <li><a href="/search.html">Search</a></li>
+    <li><a href="/chat.html" class="active">Chat</a></li>
+  </ul>
+</nav>
+
+<main class="chat-main">
+  <!-- ===================== SIDEBAR ===================== -->
+  <aside class="chat-sidebar">
+    <button id="sidebarClose" class="ghost chat-sidebar-close" type="button" aria-label="Close sidebar">✕</button>
+    <div class="card chat-sidebar-panel">
+      <div class="chat-actions">
+        <button id="newChat" style="width:100%">+ New chat</button>
+        <button id="newIncognito" class="ghost" style="width:100%; margin-top:8px"
+                title="No memory, no feedback — pure read-only access to transcriptions">🙈 New incognito chat</button>
+        <button id="openChatSearch" class="ghost" style="width:100%; margin-top:8px" type="button">🔍 Search chats</button>
+        <button id="openMemoryManager" class="ghost" style="width:100%; margin-top:8px" type="button">🧠 Agent memory</button>
+      </div>
+
+      <div class="chat-sessions">
+        <h2>Sessions</h2>
+        <ul id="sessionList"></ul>
+      </div>
+    </div>
+  </aside>
+  <div id="sidebarBackdrop" class="chat-sidebar-backdrop"></div>
+
+  <!-- ===================== CHAT ===================== -->
+  <section class="chat-pane">
+    <div class="chat-header" id="chatHeader">
+      <button id="sidebarToggle" class="ghost chat-sidebar-toggle" type="button" aria-label="Open sidebar">☰ Menu</button>
+      <span id="chatHeaderTitle" class="chat-header-title"></span>
+      <span id="incognitoBadge" class="badge incognito hidden">🙈 incognito</span>
+    </div>
+    <div class="messages" id="messages"></div>
+    <div class="typing hidden" id="typing">The agent is thinking…</div>
+    <div id="attachments" class="attachments"></div>
+    <div class="chat-input">
+      <input type="text" id="input" placeholder="Ask about your videos…" autocomplete="off" disabled />
+      <button class="ghost attach-btn" id="attachImgBtn" type="button" title="Attach image(s) — described by the vision model">🖼</button>
+      <button class="ghost attach-btn" id="attachAudioBtn" type="button" title="Attach audio — transcribed by the ASR model">🎤</button>
+      <input type="file" id="attachImgFile" accept="image/*" multiple hidden />
+      <input type="file" id="attachAudioFile" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.aac,.webm" multiple hidden />
+      <button id="sendBtn" type="button" disabled>Send</button>
+    </div>
+  </section>
+</main>
+
+<!-- In-page video viewer modal (media links open this; top-right icon jumps to
+     the full viewer at the same second in a new window). -->
+<div id="playerModal" class="modal hidden">
+  <div class="modal-content">
+    <div class="modal-header">
+      <h3 id="playerTitle">Video player</h3>
+      <div class="modal-actions">
+        <a class="ghost modal-open-viewer" id="openInViewer" href="#" target="_blank" rel="noopener"
+           title="Open the full video viewer at this moment (view.html)">⧉ Viewer</a>
+        <button class="ghost close-btn" id="closePlayer">Close</button>
+      </div>
+    </div>
+    <video id="player" controls preload="metadata"></video>
+    <div class="context-bar">
+      Jumped to <b id="matchTime">--:--</b>
+    </div>
+  </div>
+</div>
+
+<!-- Chat-history search mini-view -->
+<div id="chatSearchModal" class="modal hidden">
+  <div class="modal-content chat-tools-modal">
+    <div class="modal-header">
+      <h3>Search chats</h3>
+      <button class="ghost close-btn" id="closeChatSearch" type="button">Close</button>
+    </div>
+    <input type="search" id="chatSearchInput" placeholder="search past chats…" autocomplete="off" />
+    <div class="row" style="margin-top:8px;">
+      <select id="chatSearchRole" title="search role">
+        <option value="both">User + agent</option>
+        <option value="user">User only</option>
+        <option value="assistant">Agent only</option>
+      </select>
+      <select id="chatSearchOperand" title="match logic">
+        <option value="OR">any term</option>
+        <option value="AND">all terms</option>
+      </select>
+    </div>
+    <div id="chatSearchResults" class="chat-search-results"></div>
+  </div>
+</div>
+
+<!-- Agent memory manager mini-view -->
+<div id="memoryModal" class="modal hidden">
+  <div class="modal-content chat-tools-modal">
+    <div class="modal-header">
+      <h3>Agent memory</h3>
+      <button class="ghost close-btn" id="closeMemoryManager" type="button">Close</button>
+    </div>
+    <div class="memory-add">
+      <input id="memKey" type="text" placeholder="key" autocomplete="off" />
+      <input id="memValue" type="text" placeholder="value" autocomplete="off" />
+      <button class="ghost" id="memAddBtn" type="button">Add</button>
+    </div>
+    <ul id="memoryList"></ul>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let currentSessionId = null;
+
+function updateUrlSession(sessionId, q) {
+  const url = new URL(location.href);
+  if (sessionId) url.searchParams.set("session", sessionId);
+  else url.searchParams.delete("session");
+  if (q) url.searchParams.set("q", q);
+  else url.searchParams.delete("q");
+  history.replaceState({}, "", url);
+}
+
+// Attachments the user has queued for the next message. Each entry:
+//   {kind:"image"|"audio", name, file, text, status:"pending"|"transcribing"|"ready"|"error", error}
+// Transcription happens on selection (via the backend /search/helpers/* endpoints);
+// the transcribed text is then folded into the chat request as structured context.
+let pendingAttachments = [];
+let busy = false;
+
+// Per-item feedback (thumbs up/down), keyed by anchor "video_id::source::ts".
+// rating: 1 = up, -1 = down, undefined = not rated.
+let feedbackMap = {};
+function fbKey(vid, src, ts) {
+  return `${vid}::${src}::${(+ts).toFixed(3)}`;
+}
+
+// Incognito sessions have no memory/feedback — pure read-only transcriptions.
+let currentIncognito = false;
+let pendingIncognito = false;  // true when the user clicked "New incognito chat" but hasn't sent a message yet.
+
+// Query terms to highlight in the chat after jumping from chat-history search.
+let activeSearchHighlight = null;
+
+// Set after a turn if the agent hit its max-iteration limit (reply was forced).
+let lastTurnTruncated = false;
+
+// The max-iteration banner is a single id'd div rendered INSIDE the scrollable
+// message history (#messages), as the very last item. JS is the only thing that
+// toggles it on/off, driven by the `truncated` property of the last agent
+// response: shown only when the reply was forced at the iteration limit.
+function updateMaxIterationNotice(on) {
+  const box = $("messages");
+  if (!box) return;
+  let el = $("maxIterationNotice");
+  if (on) {
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "maxIterationNotice";
+      el.className = "message notice";
+      el.innerHTML = `<div class="notice-pill">⚠ The agent stopped at its maximum iteration limit and gave its best forced answer — it could not confirm a definitive match. Expand the 🔧 steps above to see what it searched.</div>`;
+    }
+    // appendChild appends (or moves an existing child to the end), so the
+    // banner always sits "at last" inside the scrollable history. The re-render
+    // in renderMessages clears the box, so we re-append on every show.
+    box.appendChild(el);
+    box.scrollTop = box.scrollHeight;
+  } else if (el) {
+    el.remove();
+  }
+}
+
+// Live bubble + status polling for the agent turn background job.
+let liveBubble = null;
+let statusPollTimer = null;
+let statusCheckInProgress = false;
+
+async function checkTurnStatus() {
+  if (statusCheckInProgress) return;
+  if (!currentSessionId) {
+    stopStatusPoll();
+    setBusy(false);
+    return;
+  }
+  statusCheckInProgress = true;
+  try {
+    const r = await fetch(`/agent/sessions/${currentSessionId}/status`);
+    if (!r.ok) {
+      setBusy(false);
+      return;
+    }
+    const st = await r.json();
+
+    if (st.status === "running") {
+      // A turn still in progress has not hit the iteration limit yet.
+      lastTurnTruncated = false;
+      updateMaxIterationNotice(false);
+      setBusy(true);
+      if (!liveBubble) liveBubble = appendStreamingBubble();
+      if (st.partial != null && liveBubble._raw !== st.partial) {
+        liveBubble._raw = st.partial;
+        liveBubble.innerHTML = renderMarkdown(st.partial);
+        $("messages").scrollTop = $("messages").scrollHeight;
+      }
+      startStatusPoll();
+      return;
+    }
+
+    // Turn is no longer running.
+    stopStatusPoll();
+    if (liveBubble) {
+      liveBubble.remove();
+      liveBubble = null;
+    }
+
+    if (st.status === "error") {
+      appendLocalError(st.error || "agent turn failed");
+    }
+    if (st.resumable) {
+      appendNotice("The previous turn did not finish. Send your message again to retry.");
+    }
+    // Re-render from server truth so the final assistant message (or any
+    // tool results persisted while we were away) appears exactly once.
+    await openSession(currentSessionId);
+    setBusy(false);
+    lastTurnTruncated = !!st.truncated;
+    updateMaxIterationNotice(lastTurnTruncated);
+  } catch (err) {
+    // If we can't reach the status endpoint, leave the composer usable.
+    stopStatusPoll();
+    if (liveBubble) {
+      liveBubble.remove();
+      liveBubble = null;
+    }
+    setBusy(false);
+  } finally {
+    statusCheckInProgress = false;
+  }
+}
+
+function startStatusPoll() {
+  stopStatusPoll();
+  statusPollTimer = setTimeout(() => checkTurnStatus(), 1200);
+}
+
+function stopStatusPoll() {
+  if (statusPollTimer) {
+    clearTimeout(statusPollTimer);
+    statusPollTimer = null;
+  }
+}
+
+
+// --------------------------------------------------------------------------- //
+// helpers
+// --------------------------------------------------------------------------- //
+
+function escapeHtml(str) {
+  return (str == null ? "" : String(str))
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function fmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return d.toLocaleString();
+}
+
+function fmtSec(s) {
+  if (s == null || isNaN(s)) return "--:--";
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${String(sec).padStart(2, "0")}`;
+}
+
+// --------------------------------------------------------------------------- //
+// Lightweight, XSS-safe markdown rendering (no external dependency)
+// --------------------------------------------------------------------------- //
+
+// Inline markdown: code, bold, italic, links. Operates on ALREADY-escaped HTML.
+function inlineMarkdown(s) {
+  s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  s = s.replace(/(^|[^_])\_([^_\n]+)\_(?=[^_])/g, "$1<em>$2</em>");
+  s = s.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    '<a href="$2" target="_blank" rel="noopener">$1</a>'
+  );
+  s = s.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+  return s;
+}
+
+// Render markdown to HTML. Everything is HTML-escaped first (XSS-safe), and
+// /media/<id>#t=<ts> links become actions that open the chat video viewer
+// (view.html), with a popup-viewer + video-only option, and a hover thumbnail.
+function renderMarkdown(text) {
+  const raw = String(text == null ? "" : text);
+
+  // 1) Pull out media links as placeholders so escaping doesn't touch them.
+  const media = [];
+  let t = raw.replace(
+    /\/media\/([A-Za-z0-9_\-]+)#t=([0-9.]+)/g,
+    (m, id, ts) => {
+      // Clicking opens the in-page video viewer at this moment. Cmd/Ctrl-click
+      // (or middle-click) still opens the full viewer in a new window.
+      const vurl = `/view.html?video_id=${encodeURIComponent(id)}&amp;timestamp=${ts}`;
+      media.push(`<a href="${vurl}" class="media-link" data-vid="${id}" data-ts="${ts}" title="▶ play here · ⌘/Ctrl-click to open the full viewer">▶ /media/${id} @ ${fmtSec(parseFloat(ts))}</a>`);
+      return ` M${media.length - 1} `;
+    }
+  );
+  // 2) Escape everything else.
+  t = escapeHtml(t);
+  // 3) Restore media-link anchors (escaped placeholder chars are restored).
+  media.forEach((anchor, i) => { t = t.replace(` M${i} `, anchor); });
+
+  // 4) Block parsing.
+  const lines = t.split(/\r?\n/);
+  let html = "";
+  let inList = null;
+  const closeList = () => { if (inList) { html += `</${inList}>`; inList = null; } };
+  let para = [];
+  const flushPara = () => {
+    if (para.length) { html += `<p>${inlineMarkdown(para.join("<br>"))}</p>`; para = []; }
+  };
+  for (const line of lines) {
+    const h = line.match(/^(#{1,6})\s+(.*)$/);
+    if (h) { flushPara(); closeList(); html += `<h${h[1].length}>${inlineMarkdown(h[2])}</h${h[1].length}>`; continue; }
+    if (/^\s*([-*+])\s+/.test(line)) {
+      flushPara(); if (inList !== "ul") { closeList(); html += "<ul>"; inList = "ul"; }
+      html += `<li>${inlineMarkdown(line.replace(/^\s*[-*+]\s+/, ""))}</li>`; continue;
+    }
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      flushPara(); if (inList !== "ol") { closeList(); html += "<ol>"; inList = "ol"; }
+      html += `<li>${inlineMarkdown(line.replace(/^\s*\d+[.)]\s+/, ""))}</li>`; continue;
+    }
+    if (/^>\s?/.test(line)) {
+      flushPara(); closeList(); html += `<blockquote>${inlineMarkdown(line.replace(/^>\s?/, ""))}</blockquote>`; continue;
+    }
+    if (/^\s*(---+|\*\*\*+|___+)\s*$/.test(line)) {
+      flushPara(); closeList(); html += "<hr>"; continue;
+    }
+    if (line.trim() === "") { flushPara(); closeList(); continue; }
+    para.push(line);
+  }
+  flushPara();
+  closeList();
+  return html;
+}
+
+// --------------------------------------------------------------------------- //
+// player modal — in-page video viewer
+// --------------------------------------------------------------------------- //
+
+// Open the in-page video viewer at a timestamp. The small top-right "Viewer"
+// button jumps to the full view.html page (new window) at the same second.
+function openPlayer(videoId, ts) {
+  const video = $("player");
+  const modal = $("playerModal");
+  $("playerTitle").textContent = "Video player";
+  $("matchTime").textContent = fmtSec(ts);
+  $("openInViewer").setAttribute("href",
+    `/view.html?video_id=${encodeURIComponent(videoId)}&amp;timestamp=${ts}`);
+  video.src = `/media/${videoId}#t=${ts}`;
+  video.onloadedmetadata = () => {
+    video.currentTime = ts;
+    // Do not autoplay — the user controls playback via the video controls or space bar.
+  };
+  modal.classList.remove("hidden");
+}
+
+function closePlayer() {
+  const video = $("player");
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  $("playerModal").classList.add("hidden");
+}
+
+// --------------------------------------------------------------------------- //
+// chat tools mini-views (search history + memory manager)
+// --------------------------------------------------------------------------- //
+
+function openChatSearchModal() {
+  $("chatSearchModal").classList.remove("hidden");
+  $("chatSearchInput").focus();
+}
+function closeChatSearchModal() {
+  $("chatSearchModal").classList.add("hidden");
+}
+function openMemoryModal() {
+  $("memoryModal").classList.remove("hidden");
+  loadMemory();
+}
+function closeMemoryModal() {
+  $("memoryModal").classList.add("hidden");
+}
+function closeAnyToolModal() {
+  closeChatSearchModal();
+  closeMemoryModal();
+}
+
+// --------------------------------------------------------------------------- //
+// hover thumbnail for media links (uses the backend ffmpeg preview)
+// --------------------------------------------------------------------------- //
+
+let hoverTip = null;
+function showHoverThumb(vid, ts, e) {
+  hideHoverThumb();
+  hoverTip = document.createElement("img");
+  hoverTip.className = "media-hover-thumb";
+  hoverTip.src = `/videos/${encodeURIComponent(vid)}/preview?ts=${ts}`;
+  hoverTip.alt = "";
+  document.body.appendChild(hoverTip);
+  positionHoverThumb(e);
+}
+function hideHoverThumb() {
+  if (hoverTip) { hoverTip.remove(); hoverTip = null; }
+}
+function positionHoverThumb(e) {
+  if (!hoverTip) return;
+  const pad = 14;
+  const x = Math.min(e.clientX + pad, window.innerWidth - hoverTip.offsetWidth - 12);
+  const y = Math.min(e.clientY + pad, window.innerHeight - hoverTip.offsetHeight - 12);
+  hoverTip.style.left = Math.max(8, x) + "px";
+  hoverTip.style.top = Math.max(8, y) + "px";
+}
+
+// --------------------------------------------------------------------------- //
+// mobile sidebar drawer
+// --------------------------------------------------------------------------- //
+
+function isMobile() { return window.innerWidth <= 860; }
+
+function openSidebar() {
+  $("sessionList").closest(".chat-sidebar").classList.add("open");
+  $("sidebarBackdrop").classList.add("open");
+}
+
+function closeSidebar() {
+  $("sessionList").closest(".chat-sidebar").classList.remove("open");
+  $("sidebarBackdrop").classList.remove("open");
+}
+
+$("sidebarToggle").addEventListener("click", (e) => {
+  e.stopPropagation();
+  const sidebar = $("sessionList").closest(".chat-sidebar");
+  if (sidebar.classList.contains("open")) closeSidebar();
+  else openSidebar();
+});
+
+$("sidebarClose").addEventListener("click", closeSidebar);
+$("sidebarBackdrop").addEventListener("click", closeSidebar);
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeSidebar();
+});
+
+// Close the drawer after selecting a session on mobile.  Deleting a session
+// (✕) must NOT close it — this listener fires alongside the delete handler on
+// the same #sessionList element, so skip when the click was on the delete
+// button and keep the drawer open for the re-rendered list.
+$("sessionList").addEventListener("click", (e) => {
+  if (e.target.closest(".session-del")) return;
+  const item = e.target.closest(".session-item");
+  if (item && isMobile()) closeSidebar();
+});
+
+// --------------------------------------------------------------------------- //
+// sessions
+// --------------------------------------------------------------------------- //
+
+async function loadSessions() {
+  const r = await fetch("/agent/sessions");
+  const list = await r.json();
+  const ul = $("sessionList");
+  ul.innerHTML = list.map((s) => {
+    const incognitoBadge = s.incognito
+      ? `<span class="badge incognito" style="margin-left:6px;font-size:10px">incognito</span>`
+      : "";
+    return `
+    <li class="session-item ${s.id === currentSessionId ? "active" : ""}" data-id="${s.id}">
+      <div class="session-title">${escapeHtml(s.title || "(untitled)")}${incognitoBadge}</div>
+      <div class="session-meta">${fmtTime(s.created_at)}</div>
+      <button class="ghost session-del" data-del="${s.id}" title="delete" type="button">✕</button>
+    </li>`;
+  }).join("");
+}
+
+// Clicking anywhere on a session row opens it; the ✕ button deletes it.
+$("sessionList").addEventListener("click", (e) => {
+  const del = e.target.closest(".session-del");
+  if (del) {
+    e.stopPropagation();
+    deleteSession(del.dataset.del);
+    return;
+  }
+  const item = e.target.closest(".session-item");
+  if (item) {
+    updateUrlSession(item.dataset.id, "");
+    openSession(item.dataset.id);
+  }
+});
+
+async function newChat(incognito = false) {
+  renderWelcome(incognito);
+}
+
+function renderWelcome(incognito = false) {
+  // Put the composer into a "pending" state: no session exists yet.  The
+  // session will be created lazily when the user sends the first message.
+  currentSessionId = null;
+  currentIncognito = incognito;
+  pendingIncognito = incognito;
+  stopStatusPoll();
+  if (liveBubble) { liveBubble.remove(); liveBubble = null; }
+  setBusy(false);
+  lastTurnTruncated = false;
+  updateMaxIterationNotice(false);
+  updateUrlSession("", "");
+
+  const header = $("chatHeader");
+  let badge = $("incognitoBadge");
+  if (!badge) {
+    badge = document.createElement("span");
+    badge.id = "incognitoBadge";
+    badge.className = "badge incognito hidden";
+    badge.textContent = "🙈 incognito";
+  }
+  badge.classList.toggle("hidden", !incognito);
+  $("chatHeaderTitle").textContent = (incognito ? "New incognito chat" : "New chat") + " ";
+  if (!header.contains(badge)) header.appendChild(badge);
+
+  const title = incognito
+    ? "Start an incognito chat to ask about your videos."
+    : "Start a new chat to ask about your videos.";
+  const sub = incognito
+    ? "Incognito mode has read-only access to your transcriptions. No memory, no feedback, and nothing is remembered between conversations."
+    : "The agent searches frame captions and audio transcriptions, may ask you to clarify, and links you straight to the matching moment.";
+  $("messages").innerHTML = `
+    <div class="message assistant empty-msg">
+      <div class="empty-welcome">
+        <h2 class="empty-title">${escapeHtml(title)}</h2>
+        <p class="empty-sub">${escapeHtml(sub)}</p>
+      </div>
+    </div>`;
+
+  // Incognito: hide the memory manager button.
+  $("openMemoryManager").style.display = incognito ? "none" : "";
+  loadSessions(); // refresh active highlight (none)
+}
+
+async function deleteSession(id) {
+  await fetch(`/agent/sessions/${id}`, { method: "DELETE" });
+  if (id === currentSessionId) {
+    currentSessionId = null;
+    currentIncognito = false;
+    renderEmpty();
+  }
+  loadSessions();
+}
+
+// --------------------------------------------------------------------------- //
+// chat history search
+// --------------------------------------------------------------------------- //
+
+function debounce(fn, ms) {
+  let t;
+  return (...args) => {
+    clearTimeout(t);
+    t = setTimeout(() => fn(...args), ms);
+  };
+}
+
+async function doChatSearch() {
+  const q = $("chatSearchInput").value.trim();
+  const role = $("chatSearchRole").value;
+  const operand = $("chatSearchOperand").value;
+  const box = $("chatSearchResults");
+  if (!q) {
+    box.innerHTML = "";
+    return;
+  }
+  box.innerHTML = '<div class="muted">Searching…</div>';
+  try {
+    const params = new URLSearchParams({ q, role, operand, limit: "30" });
+    const r = await fetch(`/agent/chats/search?${params}`);
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const data = await r.json();
+    renderChatSearchResults(data.results);
+  } catch (err) {
+    box.innerHTML = `<div class="muted" style="color:#fca5a5">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function escapeRegex(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function highlightTerms(text, terms) {
+  if (!terms || !terms.length) return escapeHtml(text);
+  const uniq = [...new Set(terms.map((t) => String(t).toLowerCase()))]
+    .sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(uniq.map(escapeRegex).join("|"), "gi");
+  return escapeHtml(text).replace(pattern, (m) => `<mark>${m}</mark>`);
+}
+function makeSnippet(text, terms, maxLen = 240) {
+  text = String(text || "");
+  if (text.length <= maxLen) return text;
+  if (!terms || !terms.length) return text.slice(0, maxLen);
+  let idx = Infinity;
+  for (const t of terms) {
+    const i = text.toLowerCase().indexOf(String(t).toLowerCase());
+    if (i >= 0 && i < idx) idx = i;
+  }
+  if (idx === Infinity) return text.slice(0, maxLen);
+  const start = Math.max(0, idx - 60);
+  const end = Math.min(text.length, start + maxLen);
+  return (start > 0 ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
+}
+
+function tokenizeQuery(q) {
+  const re = /[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*|[一-鿿぀-ゟ゠-ヿ]{1,}/g;
+  const terms = [];
+  let m;
+  while ((m = re.exec(q))) terms.push(m[0]);
+  return [...new Set(terms)];
+}
+
+function clearChatHighlight() {
+  document.querySelectorAll("#messages .chat-highlight").forEach((mark) => {
+    mark.replaceWith(document.createTextNode(mark.textContent));
+  });
+  document.querySelectorAll("#messages .bubble").forEach((b) => b.normalize());
+  activeSearchHighlight = null;
+}
+
+function applyChatHighlights() {
+  if (!activeSearchHighlight || !activeSearchHighlight.length) return;
+  const terms = activeSearchHighlight;
+  clearChatHighlight();
+  const pattern = new RegExp(terms.map(escapeRegex).join("|"), "gi");
+  document.querySelectorAll("#messages .bubble").forEach((bubble) => {
+    const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT, null, false);
+    const nodes = [];
+    let n;
+    while ((n = walker.nextNode())) nodes.push(n);
+    for (const node of nodes) {
+      const text = node.nodeValue;
+      const matches = text.match(pattern);
+      if (!matches) continue;
+      const parts = text.split(pattern);
+      const frag = document.createDocumentFragment();
+      parts.forEach((part, i) => {
+        frag.appendChild(document.createTextNode(part));
+        if (i < matches.length) {
+          const mark = document.createElement("mark");
+          mark.className = "chat-highlight";
+          mark.textContent = matches[i];
+          frag.appendChild(mark);
+        }
+      });
+      node.parentNode.replaceChild(frag, node);
+    }
+  });
+  activeSearchHighlight = terms;
+  const first = document.querySelector("#messages .chat-highlight");
+  if (first) first.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+function renderChatSearchResults(groups) {
+  const box = $("chatSearchResults");
+  if (!groups.length) {
+    box.innerHTML = '<div class="muted">No matches.</div>';
+    return;
+  }
+  box.innerHTML = groups.map((g) => {
+    const title = escapeHtml(g.title || "(untitled)");
+    const titleHit = g.matched_title
+      ? '<span class="badge yes" style="font-size:10px;margin-left:6px">title match</span>'
+      : "";
+    const msgs = g.messages.slice(0, 5).map((m) => {
+      const badge = m.role === "user"
+        ? '<span class="badge" style="background:#1e3a8a;color:#93c5fd;font-size:10px">user</span>'
+        : '<span class="badge" style="background:#14532d;color:#86efac;font-size:10px">agent</span>';
+      const terms = m.matched_terms || g.title_matched_terms || [];
+      const snippet = makeSnippet(m.content || "", terms, 220);
+      const snippetHighlighted = highlightTerms(snippet, terms);
+      const fullHighlighted = highlightTerms(m.content || "", terms).replace(/\n/g, "<br>");
+      return `<div class="chat-search-msg">
+          ${badge}
+          <span class="chat-search-snippet">${snippetHighlighted}</span>
+          <span class="chat-search-full hidden">${fullHighlighted}</span>
+        </div>`;
+    }).join("");
+    const more = g.messages.length > 5
+      ? `<div class="muted" style="font-size:11px;margin-top:4px">+${g.messages.length - 5} more</div>`
+      : "";
+    return `<div class="chat-search-group" data-sid="${g.session_id}">
+      <div class="chat-search-title" data-sid="${g.session_id}">${title}${titleHit}</div>
+      ${msgs}${more}
+    </div>`;
+  }).join("");
+  box.querySelectorAll(".chat-search-title").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const q = $("chatSearchInput").value.trim();
+      closeChatSearchModal();
+      updateUrlSession(el.dataset.sid, q);
+      openSession(el.dataset.sid, q);
+      if (isMobile()) closeSidebar();
+    };
+  });
+  box.querySelectorAll(".chat-search-msg").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      el.classList.toggle("expanded");
+      el.querySelector(".chat-search-snippet").classList.toggle("hidden");
+      el.querySelector(".chat-search-full").classList.toggle("hidden");
+    };
+  });
+}
+
+// --------------------------------------------------------------------------- //
+// message rendering
+// --------------------------------------------------------------------------- //
+
+// Render one tool call's result into HTML, shared by the persisted transcript
+// steps (renderStep) and the live streaming trace (addLiveToolStep).
+function renderToolResultHtml(tool, result) {
+  if (result == null) return "";
+  if (tool === "search_transcriptions") {
+    // Itemized search results with a per-item thumbs up/down control so the
+    // user can confirm or reject each found moment.
+    return renderSearchItems(result);
+  }
+  let pretty = result;
+  try { pretty = JSON.stringify(JSON.parse(result), null, 2); } catch (_) { /* keep raw */ }
+  return `<div class="step-result"><pre>${escapeHtml(pretty)}</pre></div>`;
+}
+
+function renderStep(tc, result) {
+  const args = JSON.stringify(tc.arguments || {}, null, 2);
+  // Tool-call steps are folded by default so the final answer stays the focus;
+  // users can expand them to inspect the reasoning.
+  return `<details class="step">
+    <summary>🔧 ${escapeHtml(tc.tool || "tool")}</summary>
+    <div class="step-args">${escapeHtml(args)}</div>
+    ${renderToolResultHtml(tc.tool, result)}
+  </details>`;
+}
+
+// Group a run of tool-call steps (from one assistant turn) into a single folded
+// "(called N tools)" list placed above the reply — the same shape the live
+// streaming trace uses.  Each tool stays its own expandable arg-history step.
+function renderToolGroup(steps) {
+  if (!steps.length) return "";
+  const inner = steps
+    .map((s) => renderStep(s.tc, s.result))
+    .join("");
+  return `<details class="step live-tools">
+    <summary>🔧 (called ${steps.length} tools)</summary>
+    <div class="live-steps">${inner}</div>
+  </details>`;
+}
+
+// A live, compact trace of the tools the agent has called while a turn is
+// still streaming.  It is a folded <details> tip line placed above the pending
+// answer, whose summary keeps a running "(called N tools)" count.  Inside it,
+// each step is itself an expandable <details> — the same per-tool shape as the
+// persisted renderStep — so expanding the list reveals one folded, expandable
+// tool-call arg history per completed tool.  Each step is appended only at the
+// moment its call finishes, complete with its result; the trace is transient —
+// the post-turn re-render (renderMessages) replaces it with the standard
+// folded steps rendered from server truth.
+function createLiveToolTrace(bubble) {
+  const wrap = document.createElement("details");
+  wrap.className = "step live-tools";
+  wrap.innerHTML =
+    `<summary>🔧 (called <b class="live-tool-count">0</b> tools)</summary>` +
+    `<div class="live-steps"></div>`;
+  const steps = [];
+  // Place the tip line above the streaming assistant bubble — tool activity
+  // sits on top of the pending chat response, and the answer renders below it.
+  bubble.parentElement.insertAdjacentElement("beforebegin", wrap);
+  $("messages").scrollTop = $("messages").scrollHeight;
+  return {
+    wrap, steps,
+    countEl: wrap.querySelector(".live-tool-count"),
+    stepsEl: wrap.querySelector(".live-steps"),
+  };
+}
+
+function addLiveToolStep(trace, obj) {
+  // obj is a tool_result payload: {tool, arguments, result}. A step is appended
+  // only when its call has finished, already rendered with the final result —
+  // so the expanded trace never shows a stale placeholder and the count always
+  // equals the number of completed tools (the sequential agent loop guarantees
+  // a result arrives for every completed call).  Each step reuses renderStep's
+  // per-tool shape: its own folded <details> whose summary names the tool and
+  // which expands into that call's argument + result history.
+  trace.countEl.textContent = trace.steps.length + 1;
+  const el = document.createElement("div");
+  el.className = "live-step";
+  el.innerHTML = renderStep({ tool: obj.tool, arguments: obj.arguments }, obj.result);
+  trace.stepsEl.appendChild(el);
+  trace.steps.push({ el });
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+
+function renderSearchItems(result) {
+  let items = [];
+  try { items = JSON.parse(result); } catch (_) { /* fall through to raw */ }
+  if (!Array.isArray(items) || !items.length) {
+    return `<div class="step-result muted">no matches</div>`;
+  }
+  const thumbs = currentIncognito
+    ? "" // incognito: no feedback — pure read-only
+    : (it) => {
+        const key = fbKey(it.video_id, it.source, it.timestamp);
+        const rating = feedbackMap[key];
+        return `<span class="fb-thumbs">
+          <button class="thumb up ${rating === 1 ? "active" : ""}"
+            data-vid="${it.video_id}" data-src="${it.source}" data-ts="${it.timestamp}"
+            data-end="${it.end_timestamp != null ? it.end_timestamp : ""}" title="Confirm found" type="button">👍</button>
+          <button class="thumb down ${rating === -1 ? "active" : ""}"
+            data-vid="${it.video_id}" data-src="${it.source}" data-ts="${it.timestamp}"
+            data-end="${it.end_timestamp != null ? it.end_timestamp : ""}" title="Disagree" type="button">👎</button>
+        </span>`;
+      };
+  return `<div class="fb-items">
+    ${items.map((it) => {
+      const time = it.end_timestamp != null
+        ? `${fmtSec(it.timestamp)} – ${fmtSec(it.end_timestamp)}`
+        : fmtSec(it.timestamp);
+      return `<div class="fb-item">
+        <span class="badge ${it.source}">${it.source}</span>
+        <span class="fb-time">${time}</span>
+        <span class="fb-text" title="${escapeHtml(it.text || "")}">${escapeHtml(it.text || "")}</span>
+        ${thumbs ? thumbs(it) : ""}
+      </div>`;
+    }).join("")}
+  </div>`;
+}
+
+async function rateItem(btn, want) {
+  if (!currentSessionId || currentIncognito) return;
+  const vid = btn.dataset.vid, src = btn.dataset.src, ts = +btn.dataset.ts;
+  const end = btn.dataset.end !== "" ? +btn.dataset.end : null;
+  const key = fbKey(vid, src, ts);
+  const current = feedbackMap[key];
+  const payload = {
+    session_id: currentSessionId, video_id: vid, source: src,
+    timestamp: ts, end_timestamp: end,
+  };
+  try {
+    if (current === want) {
+      // Clicking the active thumb again removes the rating.
+      const r = await fetch(`/agent/feedback?session_id=${encodeURIComponent(currentSessionId)}` +
+        `&video_id=${encodeURIComponent(vid)}&source=${encodeURIComponent(src)}&timestamp=${ts}`,
+        { method: "DELETE" });
+      if (!r.ok && r.status !== 404) throw new Error((await r.json()).detail || r.statusText);
+      delete feedbackMap[key];
+    } else {
+      const r = await fetch("/agent/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, rating: want }),
+      });
+      if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+      feedbackMap[key] = want;
+    }
+    refreshThumbs(); // update all matching buttons in the rendered tree
+  } catch (err) {
+    appendLocalError("feedback failed: " + err.message);
+  }
+}
+
+// Re-apply the active state to every thumb in the DOM from feedbackMap.
+function refreshThumbs() {
+  document.querySelectorAll(".thumb").forEach((btn) => {
+    const key = fbKey(btn.dataset.vid, btn.dataset.src, btn.dataset.ts);
+    const rating = feedbackMap[key];
+    const isUp = btn.classList.contains("up");
+    const active = (isUp && rating === 1) || (!isUp && rating === -1);
+    btn.classList.toggle("active", active);
+  });
+}
+
+async function loadFeedback() {
+  feedbackMap = {};
+  if (!currentSessionId) return;
+  try {
+    const r = await fetch(`/agent/feedback?session_id=${encodeURIComponent(currentSessionId)}`);
+    if (!r.ok) return;
+    const data = await r.json();
+    for (const e of data.feedback) {
+      feedbackMap[fbKey(e.video_id, e.source, e.timestamp)] = e.rating;
+    }
+  } catch (_) { /* non-fatal */ }
+}
+
+function renderMessages(msgs) {
+  const box = $("messages");
+  box.innerHTML = "";
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (m.role === "user") {
+      box.insertAdjacentHTML("beforeend",
+        `<div class="message user"><div class="bubble">${escapeHtml(m.content)}</div></div>`);
+    } else if (m.role === "assistant" && m.tool_call_json) {
+      // Collect every consecutive tool call + result that belongs to this
+      // assistant turn, then fold them into one "(called N tools)" list so a
+      // finished dialog shows the same grouped shape as the live trace.  The
+      // group renders above the reply that follows the tool run.
+      const steps = [];
+      while (i < msgs.length && msgs[i].role === "assistant" && msgs[i].tool_call_json) {
+        let tc = { tool: "tool" };
+        try { tc = JSON.parse(msgs[i].tool_call_json || "{}"); } catch (_) { /* keep default */ }
+        let result = null;
+        if (i + 1 < msgs.length && msgs[i + 1].role === "tool") {
+          result = msgs[i + 1].content;
+          i++;
+        }
+        steps.push({ tc, result });
+        i++;
+      }
+      box.insertAdjacentHTML("beforeend", renderToolGroup(steps));
+      i--; // outer loop i++ lands on the reply / next message
+    } else if (m.role === "assistant") {
+      box.insertAdjacentHTML("beforeend",
+        `<div class="message assistant"><div class="bubble">${renderMarkdown(m.content)}</div></div>`);
+    } else if (m.role === "tool") {
+      // Orphan tool result (shouldn't normally happen) — render it on its own.
+      let tc = { tool: "tool" };
+      try { tc = JSON.parse(m.tool_call_json || "{}"); } catch (_) { /* keep default */ }
+      box.insertAdjacentHTML("beforeend", renderStep(tc, m.content));
+    }
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+function appendLocalUser(text) {
+  const box = $("messages");
+  box.insertAdjacentHTML("beforeend",
+    `<div class="message user"><div class="bubble">${escapeHtml(text)}</div></div>`);
+  box.scrollTop = box.scrollHeight;
+}
+
+function appendLocalError(msg) {
+  const box = $("messages");
+  box.insertAdjacentHTML("beforeend",
+    `<div class="message err"><div class="bubble">⚠ ${escapeHtml(msg)}</div></div>`);
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderEmpty() {
+  // Back to the "no active session" state: clear the header, show the centered
+  // welcome, and leave the composer enabled so Enter creates a new chat.
+  renderWelcome(false);
+}
+
+// Show a full-width notice row (e.g. "agent hit its max-iteration limit").
+function appendNotice(text) {
+  const box = $("messages");
+  const el = document.createElement("div");
+  el.className = "message notice";
+  el.innerHTML = `<div class="notice-pill">${escapeHtml(text)}</div>`;
+  box.appendChild(el);
+  box.scrollTop = box.scrollHeight;
+}
+
+// Append a live assistant bubble that accumulates streamed markdown tokens.
+function appendStreamingBubble() {
+  const box = $("messages");
+  const el = document.createElement("div");
+  el.className = "message assistant";
+  el.innerHTML = '<div class="bubble streaming"></div>';
+  const bubble = el.firstChild;
+  bubble._raw = ""; // accumulate raw markdown for incremental rendering
+  box.appendChild(el);
+  box.scrollTop = box.scrollHeight;
+  return bubble;
+}
+
+// Split one SSE event block into {event, data}.
+function parseSseEvent(block) {
+  let event = "message", data = "";
+  for (const line of block.split("\n")) {
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) data += line.slice(5).trim() + "\n";
+  }
+  return { event, data: data.trim() };
+}
+
+async function openSession(id, highlightQuery = null) {
+  currentSessionId = id;
+  pendingIncognito = false;
+  const highlightTerms = highlightQuery ? tokenizeQuery(highlightQuery) : null;
+  activeSearchHighlight = highlightTerms;
+  const r = await fetch(`/agent/sessions/${id}`);
+  const data = await r.json();
+  currentIncognito = !!data.session.incognito;
+  // NOTE: setting chatHeader.textContent wipes its children (including the
+  // incognito badge), so capture the badge and re-append it afterwards.  If a
+  // renderEmpty() ever cleared it, recreate it so we never hit a null classList.
+  const header = $("chatHeader");
+  let badge = $("incognitoBadge");
+  if (!badge) {
+    badge = document.createElement("span");
+    badge.id = "incognitoBadge";
+    badge.className = "badge incognito hidden";
+    badge.textContent = "🙈 incognito";
+  }
+  badge.classList.toggle("hidden", !currentIncognito);
+  $("chatHeaderTitle").textContent = (data.session.title || "Chat") + " ";
+  if (!header.contains(badge)) header.appendChild(badge);
+  // Incognito: no feedback/memory UI — pure read-only transcriptions.
+  $("openMemoryManager").style.display = currentIncognito ? "none" : "";
+  await loadFeedback();       // hydrate per-item thumb states (empty in incognito)
+  stopStatusPoll();
+  liveBubble = null;
+  renderMessages(data.messages);
+  applyChatHighlights();
+  await checkTurnStatus();    // resume any in-progress streamed turn
+  // checkTurnStatus may re-render and clear the transient highlight;
+  // restore it once before returning.
+  if (highlightTerms) {
+    activeSearchHighlight = highlightTerms;
+    applyChatHighlights();
+  }
+  loadSessions(); // refresh active highlight
+}
+
+// --------------------------------------------------------------------------- //
+// sending
+// --------------------------------------------------------------------------- //
+
+function refreshComposer() {
+  const hasTranscribing = pendingAttachments.some((a) => a.status === "transcribing");
+  const hasFailed = pendingAttachments.some((a) => a.status === "error");
+  // The input stays enabled even with no active session — hitting Enter then
+  // creates a new chat (see sendMessage).
+  const canSend = !busy && !hasTranscribing && !hasFailed;
+  $("input").disabled = busy;
+  $("sendBtn").disabled = !canSend;
+  $("typing").classList.toggle("hidden", !busy);
+}
+
+function setBusy(on) {
+  busy = on;
+  refreshComposer();
+}
+
+async function sendMessage() {
+  const text = $("input").value.trim();
+  if (!text || busy) return;
+  if (currentSessionId) updateUrlSession(currentSessionId, "");
+  if (!currentSessionId) {
+    // No active chat (empty / pending welcome state): create the session now,
+    // respecting the incognito choice from the "New incognito chat" button.
+    const incognito = pendingIncognito;
+    const r = await fetch("/agent/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "", incognito }),
+    });
+    const s = await r.json();
+    currentSessionId = s.session_id;
+    currentIncognito = incognito;
+    pendingIncognito = false;
+    await loadSessions();
+    await openSession(currentSessionId);
+    updateUrlSession(currentSessionId, "");
+  }
+  const ready = pendingAttachments.filter((a) => a.status === "ready" && a.text);
+  if (ready.length !== pendingAttachments.length) return; // still transcribing / errors
+
+  $("input").value = "";
+  appendLocalUser(text);
+  setBusy(true);
+  const body = JSON.stringify({
+    message: text,
+    attachments: ready.map((a) => ({ kind: a.kind, name: a.name, text: a.text })),
+  });
+  try {
+    // Stream the reply and render its markdown live; on completion we
+    // re-render the full history from server truth.
+    await streamChat(body);
+    pendingAttachments = [];
+    renderAttachments();
+    await openSession(currentSessionId);
+    updateMaxIterationNotice(lastTurnTruncated);
+  } catch (err) {
+    // Streaming was interrupted.  The server turn may still be running as a
+    // background job, so re-render from server truth and let the status poller
+    // recover the result instead of blindly re-sending (which would duplicate
+    // the user message and the agent reply).
+    appendLocalError("streaming interrupted: " + err.message);
+    if (currentSessionId) {
+      await openSession(currentSessionId);
+    } else {
+      setBusy(false);
+    }
+  }
+}
+
+async function streamChat(body) {
+  const resp = await fetch(`/agent/sessions/${currentSessionId}/chat/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+  });
+  if (!resp.ok || !resp.body) {
+    throw new Error((await resp.json().catch(() => ({ detail: resp.statusText }))).detail || resp.statusText);
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const bubble = appendStreamingBubble();
+  let trace = null; // live tool-call trace (folded tip line), created on first tool_result
+  lastTurnTruncated = false;
+  updateMaxIterationNotice(false);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const parts = buf.split("\n\n");
+    buf = parts.pop(); // keep the partial trailing event
+    for (const part of parts) {
+      const { event, data } = parseSseEvent(part);
+      if (!data) continue;
+      let obj;
+      try { obj = JSON.parse(data); } catch (_) { continue; }
+      if (event === "tool_result") {
+        // A tool call finished — append its completed step (name, args, result)
+        // to the live trace.  Created lazily on the first result and folded by
+        // default; expanding during the stream shows every call completed so
+        // far, with new ones appended as they finish.
+        trace = trace || createLiveToolTrace(bubble);
+        addLiveToolStep(trace, obj);
+      } else if (event === "token") {
+        bubble._raw += obj.delta || "";
+        bubble.innerHTML = renderMarkdown(bubble._raw);
+        $("messages").scrollTop = $("messages").scrollHeight;
+      } else if (event === "done") {
+        // Server-finalized result (reply, truncated flag). Finalize the live
+        // bubble with the server truth, then let sendMessage re-render history.
+        lastTurnTruncated = !!obj.truncated;
+        if (obj.reply != null && obj.reply !== bubble._raw) {
+          bubble._raw = obj.reply;
+          bubble.innerHTML = renderMarkdown(bubble._raw);
+        }
+        bubble.classList.remove("streaming");
+      } else if (event === "error") {
+        throw new Error(obj.error || "stream error");
+      }
+    }
+  }
+}
+
+// --------------------------------------------------------------------------- //
+// attachments (images / audio -> transcribed to text, sent as context)
+// --------------------------------------------------------------------------- //
+
+function transcribeAttachment(a) {
+  a.status = "transcribing";
+  renderAttachments();
+  const url = a.kind === "image"
+    ? "/search/helpers/image-to-text"
+    : "/search/helpers/audio-to-text";
+  const fd = new FormData();
+  fd.append("file", a.file);
+  fetch(url, { method: "POST", body: fd })
+    .then(async (r) => {
+      if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+      return r.json();
+    })
+    .then((data) => {
+      a.text = data.text || "";
+      a.status = a.text ? "ready" : "error";
+      if (!a.text) a.error = "empty transcription";
+    })
+    .catch((err) => {
+      a.status = "error";
+      a.error = err.message;
+    })
+    .finally(() => {
+      renderAttachments();
+      refreshComposer();
+    });
+}
+
+function addAttachment(kind, files) {
+  for (const f of files) {
+    const a = { kind, name: f.name, file: f, text: null, status: "pending", error: null };
+    pendingAttachments.push(a);
+    transcribeAttachment(a);
+  }
+  renderAttachments();
+}
+
+function renderAttachments() {
+  const box = $("attachments");
+  box.innerHTML = pendingAttachments.map((a, i) => {
+    const statusText =
+      a.status === "pending" ? "…"
+      : a.status === "transcribing" ? "transcribing…"
+      : a.status === "error" ? `error${a.error ? ": " + a.error : ""}`
+      : "✓";
+    return `<span class="attachment-chip ${a.status}" title="${escapeHtml(statusText)}">
+      ${a.kind === "image" ? "🖼" : "🎤"}
+      <span class="att-name">${escapeHtml(a.name)}</span>
+      <span class="muted att-status">${escapeHtml(statusText)}</span>
+      <button class="ghost att-del" data-i="${i}" type="button" title="remove">✕</button>
+    </span>`;
+  }).join("");
+  box.querySelectorAll(".att-del").forEach((el) => {
+    el.onclick = () => {
+      pendingAttachments.splice(+el.dataset.i, 1);
+      renderAttachments();
+      refreshComposer();
+    };
+  });
+}
+
+// --------------------------------------------------------------------------- //
+// memory management
+// --------------------------------------------------------------------------- //
+
+async function loadMemory() {
+  const r = await fetch("/agent/memory");
+  const data = await r.json();
+  const ul = $("memoryList");
+  ul.innerHTML = data.entries.map((e) => `
+    <li class="memory-item">
+      <code>${escapeHtml(e.key)}</code>
+      <span class="muted" title="${escapeHtml(e.value)}">${escapeHtml(e.value)}</span>
+      <button class="ghost mem-edit" data-key="${e.key}" data-value="${escapeHtml(e.value)}" title="edit" type="button">✎</button>
+      <button class="ghost mem-del" data-key="${e.key}" title="delete" type="button">✕</button>
+    </li>`).join("");
+  ul.querySelectorAll(".mem-del").forEach((el) => {
+    el.onclick = async () => {
+      await fetch(`/agent/memory/${encodeURIComponent(el.dataset.key)}`, { method: "DELETE" });
+      loadMemory();
+    };
+  });
+  ul.querySelectorAll(".mem-edit").forEach((el) => {
+    el.onclick = () => {
+      // Load the entry into the add form so the user can edit + upsert.
+      $("memKey").value = el.dataset.key;
+      $("memValue").value = el.dataset.value;
+      $("memKey").focus();
+    };
+  });
+}
+
+$("memAddBtn").onclick = async () => {
+  const key = $("memKey").value.trim();
+  const value = $("memValue").value.trim();
+  if (!key || !value) return;
+  await fetch("/agent/memory", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key, value }),
+  });
+  $("memKey").value = "";
+  $("memValue").value = "";
+  loadMemory();
+};
+
+// --------------------------------------------------------------------------- //
+// wiring + init
+// --------------------------------------------------------------------------- //
+
+$("newChat").onclick = () => newChat(false);
+$("newIncognito").onclick = () => newChat(true);
+$("sendBtn").onclick = sendMessage;
+$("input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") sendMessage();
+});
+
+// Attachment pickers.
+$("attachImgBtn").onclick = () => $("attachImgFile").click();
+$("attachImgFile").onchange = (e) => {
+  addAttachment("image", [...e.target.files]);
+  e.target.value = "";
+};
+$("attachAudioBtn").onclick = () => $("attachAudioFile").click();
+$("attachAudioFile").onchange = (e) => {
+  addAttachment("audio", [...e.target.files]);
+  e.target.value = "";
+};
+
+// Media links open the in-page video viewer (modal) at the moment; ⌘/Ctrl-click
+// or middle-click opens the full view.html in a new window instead. Per-item
+// thumbs up/down on search result items still work.
+$("messages").addEventListener("click", (e) => {
+  const a = e.target.closest(".media-link");
+  if (a) {
+    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+      e.preventDefault();
+      openPlayer(a.dataset.vid, parseFloat(a.dataset.ts));
+    }
+    return;
+  }
+  const thumb = e.target.closest(".thumb");
+  if (thumb) {
+    e.preventDefault();
+    rateItem(thumb, thumb.classList.contains("up") ? 1 : -1);
+  }
+});
+
+// Hover over a media link → show the ffmpeg thumbnail of that moment.
+$("messages").addEventListener("mouseover", (e) => {
+  const a = e.target.closest(".media-link");
+  if (a) showHoverThumb(a.dataset.vid, parseFloat(a.dataset.ts), e);
+});
+$("messages").addEventListener("mousemove", positionHoverThumb);
+$("messages").addEventListener("mouseout", (e) => {
+  if (!e.target.closest(".media-link")) hideHoverThumb();
+});
+
+// In-page video viewer controls.
+$("closePlayer").onclick = closePlayer;
+$("playerModal").onclick = (e) => {
+  if (e.target === $("playerModal")) closePlayer();
+};
+
+// Chat tools mini-views.
+$("openChatSearch").onclick = openChatSearchModal;
+$("openMemoryManager").onclick = openMemoryModal;
+$("closeChatSearch").onclick = closeChatSearchModal;
+$("closeMemoryManager").onclick = closeMemoryModal;
+$("chatSearchModal").onclick = (e) => {
+  if (e.target === $("chatSearchModal")) closeChatSearchModal();
+};
+$("memoryModal").onclick = (e) => {
+  if (e.target === $("memoryModal")) closeMemoryModal();
+};
+
+// Clicking any sidebar action button clears transient query highlights.
+document.querySelector(".chat-sidebar-panel .chat-actions").addEventListener("click", () => {
+  clearChatHighlight();
+  updateUrlSession(currentSessionId || "", "");
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closePlayer();
+    closeAnyToolModal();
+  }
+});
+
+$("chatSearchInput").addEventListener("input", debounce(doChatSearch, 200));
+$("chatSearchRole").addEventListener("change", doChatSearch);
+$("chatSearchOperand").addEventListener("change", doChatSearch);
+
+(async function init() {
+  await loadSessions();
+  await loadMemory();
+  const params = new URLSearchParams(location.search);
+  const initSession = params.get("session");
+  const initQ = params.get("q");
+  if (initSession) {
+    await openSession(initSession, initQ || "");
+  } else {
+    const list = await (await fetch("/agent/sessions")).json();
+    if (list.length) {
+      await openSession(list[0].id);
+    } else {
+      renderEmpty(); // centered welcome; Enter creates the first chat
+    }
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+# =============================================================================
+# GPU override for Ollama
+#
+# Enable a GPU for the ollama service (minicpm-v-4.6 runs far faster with VRAM):
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+#
+# Requirements:
+#   - NVIDIA GPU + drivers
+#   - nvidia-container-toolkit installed and configured for the Docker daemon
+#     (https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+#
+# This file only overrides the ollama service; everything else is unchanged.
+# =============================================================================
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

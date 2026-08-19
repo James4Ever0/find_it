@@ -1,0 +1,20 @@
+# Do not bake the .env into the image — it is mounted from ./find_it/.env
+# at runtime so users can edit it and restart the container without a rebuild.
+.env
+
+# Local runtime state — kept on Docker volumes / host mounts, not in the image.
+uploads/
+chroma/
+chroma_data/
+videos.db
+__pycache__/
+*.pyc
+
+# Dev / test artifacts that do not belong in a production image.
+.git/
+tests/
+test_*.py
+conftest.py
+requirements-dev.txt
+setup.sh
+scripts/

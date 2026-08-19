@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Video Search — Find it</title>
+<link rel="stylesheet" href="/style.css?v=9" />
+</head>
+<body>
+<header><h1>🎬 Find it</h1></header>
+<nav>
+  <ul>
+    <li><a href="/upload.html">Upload</a></li>
+    <li><a href="/">Library</a></li>
+    <li><a href="/view.html">View</a></li>
+    <li><a href="/search.html" class="active">Search</a></li>
+    <li><a href="/chat.html">Chat</a></li>
+  </ul>
+</nav>
+
+<main style="display:block; max-width:1100px;">
+  <section class="card">
+    <h2>Search video transcriptions</h2>
+    <p class="muted">Full-text, fuzzy text, or semantic search across frame descriptions, audio transcriptions, and frame image regions.</p>
+
+    <div class="search-box">
+      <div class="search-row">
+        <input type="search" id="query" class="search-input" placeholder="type a keyword or phrase…" autocomplete="off" />
+        <button class="ghost icon-btn" id="imageBtn" title="Describe Image">🖼</button>
+        <button class="ghost icon-btn" id="audioBtn" title="Transcribe Audio">🎤</button>
+      </div>
+      <div class="row" style="margin-top:8px; flex-wrap: wrap;">
+        <select id="mode" title="Search mode">
+          <option value="fulltext">Full-text</option>
+          <option value="fuzzy">Fuzzy</option>
+          <option value="semantic">Semantic</option>
+        </select>
+        <select id="source" title="Source filter">
+          <option value="">All sources</option>
+          <option value="frame">Frames</option>
+          <option value="audio">Audio</option>
+        </select>
+        <input type="file" id="imageFile" accept="image/*" hidden />
+        <input type="file" id="audioFile" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.aac,.webm" hidden />
+        <span class="muted" id="helperStatus"></span>
+      </div>
+    </div>
+
+    <div class="source-filter">
+      <span class="muted" id="status"></span>
+    </div>
+
+    <div id="results" class="results"></div>
+
+    <div class="pager" id="pager" style="display:none;">
+      <button class="ghost pager-btn" id="prevBtn" title="Previous page">‹ Prev</button>
+      <div class="pager-pages" id="pagerPages"></div>
+      <button class="ghost pager-btn" id="nextBtn" title="Next page">Next ›</button>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+function debounce(fn, ms) {
+  let t;
+  return (...args) => {
+    clearTimeout(t);
+    t = setTimeout(() => fn(...args), ms);
+  };
+}
+
+function escapeHtml(str) {
+  return String(str == null ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function fmtTime(s) {
+  if (s === null || s === undefined || isNaN(s)) return "--:--";
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${sec.toString().padStart(2, "0")}`;
+}
+
+// Paging + semantic-highlight state. Only the current page is ever rendered,
+// so highlights apply to exactly the page the user is looking at.
+const PAGE_SIZE = 20;
+let _page = 1;
+let _total = 0;
+let _searchState = null; // { q, source, mode } of the last completed search
+
+async function fetchPage() {
+  const s = _searchState;
+  const status = $("status");
+  const results = $("results");
+  status.textContent = s.mode === "semantic" ? "Embedding query…" : "Searching…";
+  try {
+    const params = new URLSearchParams({
+      q: s.q,
+      mode: s.mode,
+      limit: String(PAGE_SIZE),
+      offset: String((_page - 1) * PAGE_SIZE),
+    });
+    if (s.source) params.set("source", s.source);
+    const r = await fetch(`/search?${params}`);
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const data = await r.json();
+    _total = data.total != null ? data.total : data.results.length;
+    const items = data.results || [];
+    renderResults(items, s.mode);
+    renderPager();
+    status.textContent = `${_total} result${_total === 1 ? "" : "s"}`;
+    if (s.mode === "semantic" && items.length) applyHighlights(items, s.q);
+  } catch (err) {
+    results.innerHTML = `<div class="msg err">Search failed: ${escapeHtml(err.message)}</div>`;
+    status.textContent = "";
+    $("pager").style.display = "none";
+  }
+}
+
+async function performSearch() {
+  const q = $("query").value.trim();
+  const source = $("source").value;
+  const mode = $("mode").value;
+  const results = $("results");
+
+  if (!q) {
+    results.innerHTML = "";
+    $("status").textContent = "";
+    $("pager").style.display = "none";
+    _searchState = null;
+    return;
+  }
+
+  _searchState = { q, source, mode };
+  _page = 1;
+  _total = 0;
+  await fetchPage();
+}
+
+function goToPage(n) {
+  const totalPages = Math.max(1, Math.ceil(_total / PAGE_SIZE));
+  if (n < 1 || n > totalPages) return;
+  _page = n;
+  fetchPage();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+// Build the centered pager: prev/next plus numbered page buttons (with
+// ellipsis for long ranges). Hidden entirely when there's a single page.
+function renderPager() {
+  const pager = $("pager");
+  const totalPages = Math.max(1, Math.ceil(_total / PAGE_SIZE));
+  if (totalPages <= 1) { pager.style.display = "none"; return; }
+
+  $("prevBtn").disabled = _page <= 1;
+  $("nextBtn").disabled = _page >= totalPages;
+
+  // First, last, and the 5 pages around the current one; gaps become "…".
+  const pages = new Set([1, totalPages]);
+  for (let i = _page - 2; i <= _page + 2; i++) {
+    if (i >= 1 && i <= totalPages) pages.add(i);
+  }
+  const sorted = [...pages].sort((a, b) => a - b);
+  let html = "";
+  let prev = 0;
+  for (const p of sorted) {
+    if (p - prev > 1) html += `<span class="page-ellipsis" aria-hidden="true">…</span>`;
+    const cls = p === _page ? "page-num active" : "page-num";
+    html += `<button class="${cls}" data-page="${p}" title="Page ${p}">${p}</button>`;
+    prev = p;
+  }
+  $("pagerPages").innerHTML = html;
+  pager.style.display = "flex";
+}
+
+// WordLlama highlight is best-effort decoration: on any failure a card just
+// keeps its plain excerpt. One request per candidate — each card's highlight
+// is applied in place as its own request completes, so results light up
+// incrementally instead of all at once.
+async function applyHighlights(items, query) {
+  const container = $("results");
+  const pageAtCall = _page;
+  const stateAtCall = _searchState;
+  await Promise.allSettled(items.map(async (it, i) => {
+    const doc = it.excerpt || it.text || "";
+    if (!doc) return;
+    try {
+      const r = await fetch("/search/highlight", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query, documents: [doc] }),
+      });
+      if (!r.ok) return;
+      const data = await r.json();
+      const chunks = (data.results || [])[0];
+      if (!chunks) return;
+      // Drop results that arrive after the user already navigated to another
+      // page or started a new search — they'd otherwise hit a stale card.
+      if (_page !== pageAtCall || _searchState !== stateAtCall) return;
+      it._chunks = chunks;
+      const card = container.querySelector(`.result-card[data-idx="${i}"]`);
+      const excerpt = card && card.querySelector(".excerpt");
+      if (excerpt) excerpt.innerHTML = renderHighlightedExcerpt(chunks);
+    } catch (err) {
+      // ignore — highlighting is optional
+    }
+  }));
+}
+
+function renderBoxOverlay(box) {
+  if (!box || !box.frame_width || !box.frame_height) return "";
+  const pct = (n, dim) => ((n / dim) * 100).toFixed(2);
+  const left = pct(box.x1, box.frame_width);
+  const top = pct(box.y1, box.frame_height);
+  const width = pct(box.x2 - box.x1, box.frame_width);
+  const height = pct(box.y2 - box.y1, box.frame_height);
+  // Skip uninformative detector labels like "object" / "objects".
+  const rawLabel = box.mark || box.type || "";
+  const label = /^(object|objects|roi)$/i.test(String(rawLabel)) ? "" : rawLabel;
+  return `
+    <div class="roi-box" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%;">
+      ${label ? `<span class="roi-label">${escapeHtml(label)}</span>` : ""}
+    </div>
+  `;
+}
+
+function renderExcerpt(it, mode) {
+  // Highlighted chunks (semantic mode only, current page) take precedence.
+  if (it._chunks) return renderHighlightedExcerpt(it._chunks);
+  // Full-text / fuzzy excerpts already carry backend <mark> tags — trust them.
+  if (mode === "semantic") return escapeHtml(it.excerpt || it.text || "");
+  return it.excerpt || escapeHtml(it.text || "");
+}
+
+// Walk the highlight service's chunk array. Concatenating every chunk.chunk
+// reproduces the document exactly, so we can slice spans without rebuilding
+// the whole text. type === "highlight" spans become <mark class="semantic-hl">.
+// A window around the first highlight keeps the mark on-screen even when the
+// document has a long preamble before the match.
+function renderHighlightedExcerpt(chunks, maxLen = 240) {
+  if (!chunks || !chunks.length) return "";
+
+  let totalLen = 0;
+  let firstHlStart = Infinity;
+  for (const c of chunks) {
+    if (c.type === "highlight" && c.start != null && c.start < firstHlStart) firstHlStart = c.start;
+    totalLen += c.chunk.length;
+  }
+
+  let from = 0;
+  let to = Math.min(totalLen, maxLen);
+  if (firstHlStart < Infinity && firstHlStart >= to) {
+    from = Math.max(0, firstHlStart - Math.floor(maxLen * 0.4));
+    to = Math.min(totalLen, from + maxLen);
+  }
+
+  let html = "";
+  let pos = 0;
+  for (const c of chunks) {
+    const start = pos;
+    const end = pos + c.chunk.length;
+    pos = end;
+    if (end <= from) continue;
+    if (start >= to) break;
+    const text = c.chunk.slice(Math.max(0, from - start), to - start);
+    if (!text) continue;
+    if (c.type === "highlight") {
+      const score = c.score != null ? ` title="score ${escapeHtml(String(c.score))}"` : "";
+      html += `<mark class="semantic-hl"${score}>${escapeHtml(text)}</mark>`;
+    } else {
+      html += escapeHtml(text);
+    }
+  }
+  if (from > 0) html = "…" + html;
+  if (to < totalLen) html += "…";
+  return html;
+}
+
+function renderResults(items, mode) {
+  const container = $("results");
+  if (!items.length) {
+    container.innerHTML = "<div class=\"muted\">No matches found.</div>";
+    return;
+  }
+
+  container.innerHTML = items.map((it, index) => {
+    const v = it.video;
+    const ts = it.timestamp;
+    const endTs = it.end_timestamp;
+    const timeLabel = endTs !== null && endTs !== undefined
+      ? `${fmtTime(ts)} – ${fmtTime(endTs)}`
+      : fmtTime(ts);
+    const thumbUrl = `${v.preview_url}?ts=${encodeURIComponent(ts)}`;
+    const hasBox = !!it.box;
+    const scoreBadge = mode === "semantic"
+      ? `<span class="score-badge" title="cosine similarity">${it.similarity}</span>`
+      : (mode === "fuzzy" ? `<span class="score-badge" title="fuzzy score">${it.score}</span>` : "");
+    const sourceBadge = it.sub_source
+      ? `${it.sub_source.replace("frame_", "")}`
+      : it.source;
+    const roiCoords = (it.sub_source === "frame_roi" && it.box)
+      ? `<div class="roi-coords" style="font-size:12px;color:var(--muted);margin:6px 0 4px;">
+           ROI: (${Math.round(it.box.x1)},${Math.round(it.box.y1)}) – (${Math.round(it.box.x2)},${Math.round(it.box.y2)})
+         </div>`
+      : "";
+    return `
+      <div class="result-card" data-idx="${index}">
+        <div class="result-thumb-wrap">
+          <img class="result-thumb" src="${thumbUrl}" alt="" loading="lazy" />
+          ${hasBox ? renderBoxOverlay(it.box) : ""}
+        </div>
+        <div class="result-body">
+          <h3 class="result-title">${escapeHtml(v.name || v.location || "Untitled")}</h3>
+          <div class="result-meta">
+            <span class="badge ${it.source}">${sourceBadge}</span>
+            ${escapeHtml(v.location || "")}
+            · ${timeLabel}
+            ${scoreBadge}
+          </div>
+          <div class="excerpt">${renderExcerpt(it, mode)}</div>
+          ${roiCoords}
+          <div style="margin-top:10px">
+            <a class="ghost" style="display:inline-block"
+               href="/view.html?video_id=${encodeURIComponent(v.id)}&amp;timestamp=${ts}"
+               target="_blank" rel="noopener">▶ View in context</a>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+// Fixed-position hover preview for search-result thumbnails.
+// This is independent of the page layout, just like the library hover card.
+let searchHoverCard = null;
+function showSearchHover(src, e) {
+  hideSearchHover();
+  const el = document.createElement("div");
+  el.className = "search-hover-card";
+  el.innerHTML = `<img src="${src}" alt="" loading="lazy" />`;
+  document.body.appendChild(el);
+  searchHoverCard = el;
+  positionSearchHover(e);
+}
+function hideSearchHover() {
+  if (searchHoverCard) { searchHoverCard.remove(); searchHoverCard = null; }
+}
+function positionSearchHover(e) {
+  if (!searchHoverCard) return;
+  const pad = 14;
+  const x = Math.min(e.clientX + pad, window.innerWidth - searchHoverCard.offsetWidth - 12);
+  const y = Math.min(e.clientY + pad, window.innerHeight - searchHoverCard.offsetHeight - 12);
+  searchHoverCard.style.left = Math.max(8, x) + "px";
+  searchHoverCard.style.top = Math.max(8, y) + "px";
+}
+$("results").addEventListener("mouseover", (e) => {
+  const wrap = e.target.closest(".result-thumb-wrap");
+  if (!wrap) return;
+  const img = wrap.querySelector("img");
+  if (img) showSearchHover(img.src, e);
+});
+$("results").addEventListener("mousemove", (e) => {
+  if (e.target.closest(".result-thumb-wrap")) positionSearchHover(e);
+});
+$("results").addEventListener("mouseout", (e) => {
+  const wrap = e.target.closest(".result-thumb-wrap");
+  if (wrap && !wrap.contains(e.relatedTarget)) hideSearchHover();
+});
+
+$("query").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") performSearch();
+});
+
+$("prevBtn").addEventListener("click", () => goToPage(_page - 1));
+$("nextBtn").addEventListener("click", () => goToPage(_page + 1));
+$("pagerPages").addEventListener("click", (e) => {
+  const btn = e.target.closest(".page-num");
+  if (btn) goToPage(Number(btn.dataset.page));
+});
+
+// ---- image/audio query helpers ----
+async function helperUpload(file, url, btn) {
+  const status = $("helperStatus");
+  if (!file) return;
+  status.textContent = "Processing…";
+  btn.disabled = true;
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    const r = await fetch(url, { method: "POST", body: fd });
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const data = await r.json();
+    $("query").value = data.text;
+    status.textContent = "✓ text inserted into query; press Enter to search";
+  } catch (err) {
+    status.textContent = "Error: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+$("imageBtn").onclick = () => $("imageFile").click();
+$("imageFile").onchange = (e) => {
+  if (e.target.files[0]) helperUpload(e.target.files[0], "/search/helpers/image-to-text", $("imageBtn"));
+};
+$("audioBtn").onclick = () => $("audioFile").click();
+$("audioFile").onchange = (e) => {
+  if (e.target.files[0]) helperUpload(e.target.files[0], "/search/helpers/audio-to-text", $("audioBtn"));
+};
+
+</script>
+</body>
+</html>

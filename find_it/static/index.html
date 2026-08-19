@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Find it</title>
+<link rel="stylesheet" href="/style.css?v=11" />
+</head>
+<body>
+<header><h1>🎬 Find it</h1></header>
+<nav>
+  <ul>
+    <li><a href="/upload.html">Upload</a></li>
+    <li><a href="/" class="active">Library</a></li>
+    <li><a href="/view.html">View</a></li>
+    <li><a href="/search.html">Search</a></li>
+    <li><a href="/chat.html">Chat</a></li>
+  </ul>
+</nav>
+
+<main style="display:block; max-width:1100px;">
+  <section class="card">
+    <h2>Library</h2>
+    <div class="toolbar">
+      <label style="margin:0">Sort by</label>
+      <select id="sortBy">
+        <option value="upload_time">Upload time</option>
+        <option value="location">Location</option>
+        <option value="name">Name</option>
+        <option value="record_time">Record time</option>
+      </select>
+      <select id="order">
+        <option value="desc">Desc</option>
+        <option value="asc">Asc</option>
+      </select>
+      <button class="ghost" id="refresh" type="button">Refresh</button>
+      <button class="ghost" id="batchResume" type="button">↻ Resume failed</button>
+    </div>
+    <div style="overflow:auto; max-height: 70vh">
+      <table class="lib-table">
+        <thead>
+          <tr>
+            <th>Preview</th>
+            <th>ID</th>
+            <th>Location</th>
+            <th>Name</th>
+            <th>Audio</th>
+            <th>Length</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<!-- Delete confirmation modal -->
+<div class="modal hidden" id="deleteModal">
+  <div class="modal-content" style="max-width: 360px;">
+    <div class="modal-header">
+      <h3>Delete video?</h3>
+    </div>
+    <p class="muted" id="deleteText">This cannot be undone.</p>
+    <div class="row" style="justify-content: flex-end; margin-top: 16px;">
+      <button class="ghost" id="deleteCancel">Cancel</button>
+      <button id="deleteConfirm">Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- Hover card for preview rows -->
+<div class="lib-hover-card" id="hoverCard" hidden>
+  <img class="lib-hover-thumb" id="hoverThumb" src="" alt="">
+  <div class="lib-hover-meta" id="hoverMeta"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+function fmt(iso) { return iso ? new Date(iso).toLocaleString() : ""; }
+
+function fmtDuration(s) {
+  if (s === null || s === undefined || isNaN(s) || s < 0) return "--:--:--";
+  const hrs = Math.floor(s / 3600);
+  const min = Math.floor((s % 3600) / 60);
+  const sec = Math.floor(s % 60);
+  return `${hrs.toString().padStart(2, "0")}:${min.toString().padStart(2, "0")}:${sec.toString().padStart(2, "0")}`;
+}
+
+function escapeHtml(str) {
+  return String(str == null ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+let _hoverData = new Map();
+
+function pipelineState(v) {
+  if (v.status === "failed" || v.transcription_status === "failed") return "failed";
+  if (v.transcription_status === "queued" || v.transcription_status === "pending") return "transcription_queued";
+  if (v.transcription_status === "embedding_frames") return "embedding_frames";
+  if (v.transcription_status === "transcribing_audio") return "transcribing_audio";
+  if (v.transcription_status === "transcribing_frames") return "transcribing_frames";
+  if (v.transcription_status === "transcripting") return "transcripting";
+  if (v.transcription_status === "transcribed") return "transcribed";
+  if (v.status === "transcoded") return "transcoded";
+  if (v.status === "transcoding") return "transcoding";
+  if (v.status === "queued" || v.status === "uploaded") return "queued";
+  return v.status;
+}
+
+function pipelineBar(v) {
+  const state = pipelineState(v);
+  let step = 0, text = "", cls = "", fillPct = 0, animated = false, detail = "";
+  switch (state) {
+    case "queued":
+      step = 0; text = "queued for transcode"; cls = "step-0";
+      fillPct = 0; detail = "pending: transcode"; break;
+    case "transcoding":
+      step = 1; text = `transcoding ${(v.transcode_progress || 0).toFixed(0)}%`; cls = "step-1";
+      fillPct = v.transcode_progress || 0; detail = `ffmpeg ${(v.transcode_progress || 0).toFixed(1)}%`; break;
+    case "transcoded":
+      step = 1; text = "transcoded"; cls = "step-1";
+      fillPct = 100; detail = "pending: transcription"; break;
+    case "transcription_queued":
+      step = 1; text = "queued for transcription"; cls = "step-1";
+      fillPct = 100; detail = "pending: transcription worker"; break;
+    case "transcribing_audio":
+      step = 2; text = "processing audio"; cls = "step-2";
+      fillPct = 100; animated = true; detail = "running: audio ASR"; break;
+    case "transcripting":
+      step = 2; text = "transcribing"; cls = "step-2";
+      fillPct = v.transcription_progress || 0; detail = "running: transcription"; break;
+    case "transcribing_frames":
+      step = 3; text = "processing frames"; cls = "step-3";
+      fillPct = v.transcription_progress || 0; detail = "running: frame descriptions"; break;
+    case "embedding_frames":
+      step = 4; text = `embedding frames ${(v.transcription_progress || 0).toFixed(0)}%`; cls = "step-4";
+      fillPct = v.transcription_progress || 0; detail = "running: Ollama text embeddings"; break;
+    case "transcribed":
+      step = 5; text = "all done"; cls = "step-5-done";
+      fillPct = 100; detail = "done"; break;
+    case "failed":
+      text = v.status === "failed" ? "transcode failed" : "transcription failed";
+      cls = "step-fail";
+      fillPct = 100;
+      detail = v.transcode_error || v.transcription_error || "click to resume";
+      if (v.status !== "failed" && v.transcription_error) {
+        text = v.transcription_error.split(":")[0];
+      }
+      break;
+  }
+  const fillAnimated = animated ? " step-fill-animated" : "";
+  const badge = state === "failed"
+    ? `<span class="pipeline-step ${cls}" title="${escapeHtml(detail)}" data-state="${state}" data-vid="${v.id}">
+         <span class="step-fill step-fill-fail" style="width:${fillPct}%"></span>
+         <span class="step-text">${text}</span>
+       </span>`
+    : `<span class="pipeline-step ${cls}" title="${escapeHtml(detail)}">
+         <span class="step-fill step-fill-${step}${fillAnimated}" style="width:${fillPct}%"></span>
+         <span class="step-text">(${step}/5) ${text}</span>
+       </span>`;
+  return badge;
+}
+
+function showHoverCard(vid, rect) {
+  const v = _hoverData.get(vid);
+  if (!v) return;
+  $("hoverThumb").src = v.preview_url;
+  $("hoverMeta").innerHTML = `
+    <div><b>${escapeHtml(v.location)}</b> — ${escapeHtml(v.name || "(no name)")}</div>
+    <div class="muted">id: ${v.id}</div>
+    <div class="muted">rec: ${fmt(v.record_time)}</div>
+    <div class="muted">up: ${fmt(v.upload_time)}</div>
+    <div class="muted">${v.fps ?? "?"} fps · rot ${v.rotation}°${v.mirror ? " · mirrored" : ""}</div>
+  `;
+  const card = $("hoverCard");
+  card.hidden = false;
+  const width = card.offsetWidth || 320;
+  let left = rect.right + 12;
+  let top = rect.top;
+  if (left + width > window.innerWidth) {
+    left = Math.max(8, rect.left - width - 12);
+  }
+  card.style.left = left + "px";
+  card.style.top = top + "px";
+}
+
+function hideHoverCard() {
+  $("hoverCard").hidden = true;
+}
+
+async function loadList() {
+  const r = await fetch(`/videos?sort_by=${$("sortBy").value}&order=${$("order").value}`);
+  const vids = await r.json();
+  const anyNonTerminal = vids.some(v =>
+    v.status === "queued" || v.status === "uploaded" || v.status === "transcoding" ||
+    v.transcription_status === "queued" ||
+    v.transcription_status === "pending" ||
+    v.transcription_status === "transcripting" ||
+    v.transcription_status === "transcribing_audio" ||
+    v.transcription_status === "transcribing_frames" ||
+    v.transcription_status === "embedding_frames");
+
+  _hoverData.clear();
+  vids.forEach(v => _hoverData.set(v.id, v));
+
+  $("list").innerHTML = vids.map(v => `
+    <tr class="lib-row" data-vid="${v.id}">
+      <td class="lib-preview-cell" data-vid="${v.id}">
+        <img class="lib-thumb" loading="lazy" src="${v.preview_url}" alt="">
+      </td>
+      <td><code>${v.id.slice(0, 8)}</code></td>
+      <td>${escapeHtml(v.location)}</td>
+      <td class="muted">${escapeHtml(v.name || "(no name)")}</td>
+      <td><span class="badge ${v.has_audio ? "yes":"no"}">${v.has_audio ? "Yes":"No"}</span></td>
+      <td>${fmtDuration(v.duration)}</td>
+      <td>${pipelineBar(v)}</td>
+      <td class="lib-actions">
+        <button class="ghost action-menu-btn" data-vid="${v.id}" title="Actions">⋮</button>
+        <div class="action-menu" id="menu-${v.id}" data-vid="${v.id}">
+          <a class="action-item" href="/view.html?video_id=${v.id}" target="_blank" title="View">👁</a>
+          <button class="action-item action-del" data-vid="${v.id}" title="Delete">🗑</button>
+        </div>
+      </td>
+    </tr>
+  `).join("");
+
+  if (anyNonTerminal) {
+    if (_listPollTimer) clearTimeout(_listPollTimer);
+    _listPollTimer = setTimeout(loadList, 3000);
+  }
+}
+
+$("list").addEventListener("mouseenter", (e) => {
+  const cell = e.target.closest(".lib-preview-cell");
+  if (cell) showHoverCard(cell.dataset.vid, cell.getBoundingClientRect());
+}, true);
+$("list").addEventListener("mouseleave", (e) => {
+  const cell = e.target.closest(".lib-preview-cell");
+  if (cell) hideHoverCard();
+}, true);
+
+$("refresh").onclick = loadList;
+$("sortBy").onchange = loadList;
+$("order").onchange = loadList;
+
+// Action menu toggle
+let _openMenu = null;
+
+function positionMenu(menu, btn) {
+  const rect = btn.getBoundingClientRect();
+  const width = menu.offsetWidth || 90;
+  let left = rect.left;
+  let top = rect.bottom + 4;
+  if (left + width > window.innerWidth) {
+    left = Math.max(8, rect.right - width);
+  }
+  menu.style.left = left + "px";
+  menu.style.top = top + "px";
+}
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest(".action-menu-btn");
+  if (btn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const vid = btn.dataset.vid;
+    const menu = $(`menu-${vid}`);
+    if (_openMenu && _openMenu !== menu) _openMenu.classList.remove("open");
+    const willOpen = !menu.classList.contains("open");
+    menu.classList.toggle("open");
+    if (willOpen) positionMenu(menu, btn);
+    _openMenu = menu.classList.contains("open") ? menu : null;
+    return;
+  }
+  if (!e.target.closest(".action-menu")) {
+    if (_openMenu) { _openMenu.classList.remove("open"); _openMenu = null; }
+  }
+});
+
+// Delete confirmation modal
+let _deleteVid = null;
+
+function openDeleteModal(vid) {
+  _deleteVid = vid;
+  $("deleteText").textContent = `Delete video ${vid.slice(0, 8)}? This cannot be undone.`;
+  $("deleteModal").classList.remove("hidden");
+}
+
+function closeDeleteModal() {
+  _deleteVid = null;
+  $("deleteModal").classList.add("hidden");
+}
+
+document.addEventListener("click", (e) => {
+  const delBtn = e.target.closest(".action-del");
+  if (delBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    openDeleteModal(delBtn.dataset.vid);
+    return;
+  }
+});
+
+$("deleteCancel").onclick = closeDeleteModal;
+$("deleteModal").onclick = (e) => {
+  if (e.target.id === "deleteModal") closeDeleteModal();
+};
+
+$("deleteConfirm").onclick = async () => {
+  if (!_deleteVid) return;
+  try {
+    const r = await fetch(`/videos/${_deleteVid}`, { method: "DELETE" });
+    if (!r.ok) throw new Error(r.statusText);
+    closeDeleteModal();
+    loadList();
+  } catch (err) {
+    alert("Delete failed: " + err.message);
+  }
+};
+
+// Resume a failed transcription job by video
+async function resumeByVideo(videoId) {
+  try {
+    const r = await fetch(`/transcribe/jobs?video_id=${encodeURIComponent(videoId)}`);
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const jobs = await r.json();
+    const failed = jobs.find(j => j.status === "failed");
+    if (!failed) return;
+    const rr = await fetch(`/transcribe/jobs/${failed.id}/resume`, { method: "POST" });
+    if (!rr.ok) throw new Error((await rr.json()).detail || rr.statusText);
+    loadList();
+  } catch (err) {
+    alert("Resume failed: " + err.message);
+  }
+}
+
+document.addEventListener("click", (e) => {
+  const badge = e.target.closest(".pipeline-step[data-state='failed']");
+  if (badge) {
+    e.preventDefault();
+    resumeByVideo(badge.dataset.vid);
+    return;
+  }
+  const step = e.target.closest(".pipeline-step");
+  if (step) {
+    e.preventDefault();
+    loadList();
+  }
+});
+
+// Batch resume failed jobs
+$("batchResume").onclick = async () => {
+  const btn = $("batchResume");
+  btn.disabled = true;
+  try {
+    const r = await fetch("/transcribe/jobs/resume-failed", { method: "POST" });
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const data = await r.json();
+    btn.textContent = `↻ Resume failed (${data.resumed})`;
+    setTimeout(() => { btn.textContent = "↻ Resume failed"; }, 3000);
+    loadList();
+  } catch (err) {
+    alert("Batch resume failed: " + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+let _listPollTimer = null;
+loadList();
+</script>
+</body>
+</html>

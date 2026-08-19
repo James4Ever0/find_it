@@ -1,0 +1,47 @@
+# ---------------------------------------------------------------------------
+# Local instructions / scratch
+# ---------------------------------------------------------------------------
+prompt.txt
+prompt-gallery.txt
+
+# ---------------------------------------------------------------------------
+# Environment & secrets
+# ---------------------------------------------------------------------------
+.env
+env.config
+*.env
+!.env.example
+!**/.env.example
+
+# ---------------------------------------------------------------------------
+# find_it runtime state (also excluded from the image via .dockerignore)
+# ---------------------------------------------------------------------------
+find_it/.env
+find_it/uploads/
+find_it/chroma/
+find_it/chroma_data/
+find_it/videos.db
+find_it/audio_chinese_seg1.wav
+find_it/__pycache__/
+*.pyc
+__pycache__/
+
+# ---------------------------------------------------------------------------
+# Model weights / caches — never checked in (downloaded at build time)
+# ---------------------------------------------------------------------------
+models/
+*.safetensors
+*.bin
+*.gguf
+*.onnx
+*.pt
+*.pth
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/

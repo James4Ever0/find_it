@@ -1,0 +1,14 @@
+# Runtime dependencies for video_upload_demo.
+# Install with:  uv pip install -r requirements.txt   (after sourcing the venv)
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+requests>=2.31
+python-dotenv>=1.0
+Pillow>=10.0
+chromadb>=0.5.0
+fuzzywuzzy>=0.18.0
+python-Levenshtein>=0.25.0
+numpy>=1.26.0
+pfzy>=0.3.4
+jieba>=0.42.1

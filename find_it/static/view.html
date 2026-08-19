@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>View — Find it</title>
+<link rel="stylesheet" href="/style.css?v=12" />
+</head>
+<body class="view-body">
+<header><h1>🎬 Find it</h1></header>
+<nav>
+  <ul>
+    <li><a href="/upload.html">Upload</a></li>
+    <li><a href="/">Library</a></li>
+    <li><a href="/view.html" class="active">View</a></li>
+    <li><a href="/search.html">Search</a></li>
+    <li><a href="/chat.html">Chat</a></li>
+  </ul>
+</nav>
+
+<main class="view-main">
+  <!-- ===================== PICKER ===================== -->
+  <div class="card view-picker">
+    <div class="view-picker-row">
+      <label for="vidSelect" style="margin:0">Video</label>
+      <div class="combo" id="vidCombo">
+        <input type="text" id="vidSelect" autocomplete="off"
+               placeholder="type or pick a video…" />
+        <button class="ghost combo-toggle" type="button" tabindex="-1" id="vidToggle">▼</button>
+        <div class="combo-dropdown hidden" id="vidDropdown"></div>
+      </div>
+      <span class="muted" id="pickMeta"></span>
+    </div>
+  </div>
+
+  <div class="view-layout">
+    <!-- ===================== PLAYER + ROI (left) ===================== -->
+    <section class="card view-player">
+      <h2>Player</h2>
+      <div class="player-layout">
+        <div class="player-wrap" id="playerWrap">
+          <video id="player" controls preload="metadata"></video>
+        </div>
+      </div>
+      <div class="muted" id="playerHint">Pick a video to load it here.</div>
+    </section>
+
+    <!-- ===================== TRANSCRIPTIONS (right) ===================== -->
+    <section class="view-panels">
+      <!-- Top right: per-frame descriptions -->
+      <div class="card view-frames">
+        <h2>Frame transcriptions</h2>
+        <div id="frameList" class="panel-list"></div>
+      </div>
+      <!-- Bottom right: audio STT -->
+      <div class="card view-audio">
+        <h2>Audio STT</h2>
+        <div id="audioList" class="panel-list"></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const player = $("player");
+let currentId = null;
+let lastFrameEl = null;
+let lastAudioEl = null;
+let _videos = [];  // all videos, used for label -> id lookup
+
+// Deep-link support: /view.html?video_id=<id>&timestamp=<sec>[&panels=0]
+const urlParams = new URLSearchParams(location.search);
+let initialSeek = urlParams.get("timestamp") != null ? parseFloat(urlParams.get("timestamp")) : null;
+if (urlParams.get("panels") === "0" || urlParams.get("nopanels") === "1") {
+  // Video-only mode: hide the transcription panels, player fills the width.
+  document.body.classList.add("view-no-panels");
+}
+
+function escapeHtml(str) {
+  return (str == null ? "" : String(str))
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function fmtSec(s) {
+  if (s == null || isNaN(s)) return "--:--";
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${String(sec).padStart(2, "0")}`;
+}
+
+// Time chip — click seeks the player to that timestamp.
+function tsChip(sec) {
+  return `<button class="ts-chip" data-ts="${sec}" type="button" title="jump to ${fmtSec(sec)}">${fmtSec(sec)}</button>`;
+}
+
+// --------------------------------------------------------------------------- //
+// picker
+// --------------------------------------------------------------------------- //
+
+function pickLabel(v) {
+  return `${v.location || "?"} — ${v.name || "(no name)"}  (${fmtSec(v.duration)})`;
+}
+
+async function loadVideos() {
+  const r = await fetch("/videos");
+  const vids = await r.json();
+  _videos = vids;
+  const input = $("vidSelect");
+  if (!vids.length) {
+    input.value = "";
+    input.disabled = true;
+    player.classList.add("hidden");
+    $("playerWrap").classList.add("player-empty");
+    $("playerWrap").innerHTML = '<div class="player-placeholder">Upload a video from the <a href="/">Library</a> tab first.</div>';
+    $("frameList").innerHTML = '<div class="panel-empty">No videos yet.</div>';
+    $("audioList").innerHTML = "";
+    return;
+  }
+  input.disabled = false;
+  player.classList.remove("hidden");
+  $("playerWrap").classList.remove("player-empty");
+  if (!$("playerWrap").contains(player)) $("playerWrap").appendChild(player);
+  renderComboOptions(vids.map(pickLabel));
+  // Deep-link: honor ?video_id=… if present, else prefer a transcribed video.
+  const wanted = urlParams.get("video_id");
+  const preferred = (wanted && vids.some((v) => v.id === wanted))
+    ? vids.find((v) => v.id === wanted)
+    : (vids.find((v) => v.transcription_status === "transcribed") || vids[0]);
+  input.value = pickLabel(preferred);
+  selectVideo();
+}
+
+function renderComboOptions(labels) {
+  $("vidDropdown").innerHTML = labels.map((l) =>
+    `<div class="combo-option" data-label="${escapeHtml(l)}">${escapeHtml(l)}</div>`
+  ).join("");
+}
+
+function filterComboOptions() {
+  const q = $("vidSelect").value.trim().toLowerCase();
+  $("vidDropdown").querySelectorAll(".combo-option").forEach((el) => {
+    const show = el.dataset.label.toLowerCase().includes(q);
+    el.classList.toggle("hidden", !show);
+  });
+}
+
+function showDropdown(show) {
+  $("vidDropdown").classList.toggle("hidden", !show);
+}
+
+function comboSelect(label) {
+  $("vidSelect").value = label;
+  showDropdown(false);
+  selectVideo();
+}
+
+function findVideoByLabel(label) {
+  return _videos.find((v) => pickLabel(v) === label);
+}
+
+function clearView() {
+  currentId = null;
+  player.pause();
+  player.removeAttribute("src");
+  player.load();
+  $("pickMeta").textContent = "";
+  $("playerHint").textContent = "Pick a video to load it here.";
+  $("frameList").innerHTML = '<div class="panel-empty">Select a video to view transcriptions.</div>';
+  $("audioList").innerHTML = "";
+}
+
+async function selectVideo() {
+  const input = $("vidSelect");
+  const label = input.value.trim();
+  const v = findVideoByLabel(label);
+  if (!v) { clearView(); return; }
+  const id = v.id;
+  currentId = id;
+  lastFrameEl = null; lastAudioEl = null;
+  const r = await fetch(`/videos/${id}`);
+  const detail = await r.json();
+  $("pickMeta").textContent =
+    `rec ${detail.record_time ? new Date(detail.record_time).toLocaleString() : "?"} · ` +
+    `${detail.fps ?? "?"} fps · ${detail.has_audio ? "audio" : "silent"}`;
+  $("playerHint").textContent = "";
+  player.src = `/media/${id}`;
+  player.load();
+  if (initialSeek != null) {
+    player.onloadedmetadata = () => {
+      player.currentTime = initialSeek;
+      initialSeek = null;
+    };
+  } else {
+    player.onloadedmetadata = null;
+  }
+  loadTranscripts(id);
+}
+
+// Combo wiring
+$("vidToggle").onclick = (e) => {
+  e.preventDefault();
+  filterComboOptions();
+  showDropdown($("vidDropdown").classList.contains("hidden"));
+  $("vidSelect").focus();
+};
+
+$("vidSelect").addEventListener("input", () => {
+  filterComboOptions();
+  showDropdown(true);
+});
+
+$("vidSelect").addEventListener("focus", () => {
+  filterComboOptions();
+  showDropdown(true);
+});
+
+$("vidSelect").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { showDropdown(false); return; }
+  if (e.key === "Enter") {
+    const visible = [...$("vidDropdown").querySelectorAll(".combo-option:not(.hidden)")];
+    if (visible.length === 1) {
+      comboSelect(visible[0].dataset.label);
+    } else {
+      const exact = visible.find((el) => el.dataset.label.toLowerCase() === $("vidSelect").value.trim().toLowerCase());
+      if (exact) comboSelect(exact.dataset.label);
+      else selectVideo(); // will clear if invalid
+    }
+  }
+});
+
+$("vidSelect").addEventListener("change", selectVideo);
+
+$("vidDropdown").addEventListener("click", (e) => {
+  const opt = e.target.closest(".combo-option");
+  if (opt) comboSelect(opt.dataset.label);
+});
+
+// Hide dropdown when clicking outside the combo.
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#vidCombo")) showDropdown(false);
+});
+
+// --------------------------------------------------------------------------- //
+// transcriptions
+// --------------------------------------------------------------------------- //
+
+async function loadTranscripts(id) {
+  const framesBox = $("frameList");
+  const audioBox = $("audioList");
+  framesBox.innerHTML = '<div class="panel-empty">Loading…</div>';
+  audioBox.innerHTML = "";
+  let data;
+  try {
+    const r = await fetch(`/videos/${id}/transcriptions`);
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    data = await r.json();
+  } catch (err) {
+    framesBox.innerHTML = `<div class="panel-empty err">transcriptions failed: ${escapeHtml(err.message)}</div>`;
+    return;
+  }
+
+  const frames = data.frame_descriptions || [];
+  const audio = data.transcriptions || [];
+
+  if (!frames.length) {
+    framesBox.innerHTML = '<div class="panel-empty">No frame transcriptions yet — run "▶ Transcribe" on this video.</div>';
+  } else {
+    framesBox.innerHTML = frames.map((f) => `
+      <div class="frame-item" data-ts="${f.timestamp}">
+        <div class="f-head">${tsChip(f.timestamp)}</div>
+        <div class="f-text">${escapeHtml(f.description).replace(/\n/g, "<br>")}</div>
+      </div>`).join("");
+  }
+
+  if (!audio.length) {
+    audioBox.innerHTML = '<div class="panel-empty">No audio transcription.</div>';
+  } else {
+    audioBox.innerHTML = audio.map((a) => `
+      <div class="audio-item" data-start="${a.start_seconds}" data-end="${a.end_seconds}">
+        ${tsChip(a.start_seconds)}
+        <span class="a-time">${fmtSec(a.start_seconds)} – ${fmtSec(a.end_seconds)}</span>
+        <span class="a-text">${escapeHtml(a.text).replace(/\n/g, "<br>")}</span>
+      </div>`).join("");
+  }
+}
+
+// --------------------------------------------------------------------------- //
+// seek + live highlight
+// --------------------------------------------------------------------------- //
+
+function seekTo(sec) {
+  if (!currentId || isNaN(sec)) return;
+  player.currentTime = sec;
+  player.play().catch(() => {});
+  highlightAt(sec); // update the highlighted transcription immediately
+}
+
+// Highlight the frame description + audio segment matching playback time t.
+function highlightAt(t) {
+  // Frames: last frame whose timestamp <= t (list is time-ascending).
+  const frameItems = document.querySelectorAll("#frameList .frame-item");
+  let cur = null;
+  for (const it of frameItems) {
+    if (parseFloat(it.dataset.ts) <= t + 0.001) cur = it; else break;
+  }
+  if (cur && cur !== lastFrameEl) {
+    if (lastFrameEl) lastFrameEl.classList.remove("current");
+    cur.classList.add("current");
+    lastFrameEl = cur;
+    cur.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  // Audio: segment that contains t.
+  const audioItems = document.querySelectorAll("#audioList .audio-item");
+  let acur = null;
+  for (const it of audioItems) {
+    const s = parseFloat(it.dataset.start), e = parseFloat(it.dataset.end);
+    if (t >= s && (t < e || e === 0)) acur = it;
+  }
+  if (acur && acur !== lastAudioEl) {
+    if (lastAudioEl) lastAudioEl.classList.remove("current");
+    acur.classList.add("current");
+    lastAudioEl = acur;
+    acur.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+}
+
+// Clicking a frame or audio transcription jumps the video to its timespan
+// start point (the highlight updates immediately).
+document.addEventListener("click", (e) => {
+  const chip = e.target.closest(".ts-chip");
+  if (chip) {
+    e.preventDefault();
+    seekTo(parseFloat(chip.dataset.ts));
+    return;
+  }
+  const frame = e.target.closest(".frame-item");
+  if (frame) { seekTo(parseFloat(frame.dataset.ts)); return; }
+  const audio = e.target.closest(".audio-item");
+  if (audio) { seekTo(parseFloat(audio.dataset.start)); return; }
+});
+
+// As the video plays, keep the highlight in sync with playback time.
+player.addEventListener("timeupdate", () => {
+  highlightAt(player.currentTime);
+});
+
+// --------------------------------------------------------------------------- //
+// init
+// --------------------------------------------------------------------------- //
+
+loadVideos();
+</script>
+</body>
+</html>
